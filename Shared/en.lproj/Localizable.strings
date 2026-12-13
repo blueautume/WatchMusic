@@ -180,7 +180,6 @@
 "播放模式：%@，轻点切换" = "Playback mode: %@. Tap to change.";
 "播放进度" = "Playback Position";
 "播放速度" = "Playback Speed";
-"播放速度，%@ 倍" = "Playback speed, %@ times";
 "播放队列" = "Play Queue";
 "操作" = "Actions";
 "操作失败：%@" = "Couldn’t complete the action: %@";
@@ -396,3 +395,6 @@
 "接收结束" = "Reception ended";
 "已保存" = "Saved";
 "等待接收" = "Waiting";
+"喜欢" = "Favorites";
+"取消喜欢" = "Remove from Favorites";
+"轻点播放页的爱心，将歌曲加入喜欢。" = "Tap the heart in Now Playing to add a song to Favorites.";

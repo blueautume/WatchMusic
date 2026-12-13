@@ -19,6 +19,10 @@ final class WatchLibrary: NSObject, ObservableObject, WCSessionDelegate {
     static var versionDescription: String { "\(receiverVersion) (\(receiverBuild))" }
     private static let transferLogger = Logger(subsystem: "com.lihao.WatchMusic.watchkitapp", category: "LANTransfer")
     @Published private(set) var folders: [MusicFolder] = []
+    @Published private(set) var favoriteTracks: [URL] = [] {
+        didSet { favoritePaths = Set(favoriteTracks.lazy.map(WatchFavorites.path)) }
+    }
+    private var favoritePaths = Set<String>()
     @Published private(set) var connectionStatus = "本地音乐可离线播放"
     @Published private(set) var totalBytes: Int64 = 0
     @Published private(set) var availableBytes: Int64 = 0
@@ -32,6 +36,7 @@ final class WatchLibrary: NSObject, ObservableObject, WCSessionDelegate {
 
     private let fileManager = FileManager.default
     private let ioQueue = DispatchQueue(label: "com.lihao.WatchMusic.watch-library", qos: .utility)
+    private var favorites = WatchFavorites() // Accessed only on ioQueue, alongside file changes.
     private let receiveLock = NSLock()
     private var receivingCount = 0
     private var lanReservedPaths = Set<String>()
@@ -134,6 +139,22 @@ final class WatchLibrary: NSObject, ObservableObject, WCSessionDelegate {
         } else { activationFinished = true }
     }
 
+    func isFavorite(_ track: URL) -> Bool { favoritePaths.contains(WatchFavorites.path(track)) }
+
+    func toggleFavorite(_ track: URL) {
+        ioQueue.async { [self] in
+            guard owns(track), fileManager.fileExists(atPath: track.path) else { return }
+            let liked = favorites.toggle(track)
+            DispatchQueue.main.async { [self] in
+                if liked { favoriteTracks.insert(track, at: 0) }
+                else {
+                    let path = WatchFavorites.path(track)
+                    favoriteTracks.removeAll { WatchFavorites.path($0) == path }
+                }
+            }
+        }
+    }
+
     func refresh() {
         ioQueue.async { [weak self] in
             guard let self else { return }
@@ -152,7 +173,13 @@ final class WatchLibrary: NSObject, ObservableObject, WCSessionDelegate {
                     return MusicFolder(name: directory.lastPathComponent, tracks: tracks)
                 }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 let free = self.freeSpace()
-                DispatchQueue.main.async { self.folders = folders; self.totalBytes = size; self.availableBytes = free }
+                let liked = self.favorites.tracks(in: folders.lazy.flatMap(\.tracks))
+                DispatchQueue.main.async {
+                    self.folders = folders
+                    if self.favoriteTracks != liked { self.favoriteTracks = liked }
+                    self.totalBytes = size
+                    self.availableBytes = free
+                }
             } catch { DispatchQueue.main.async { self.errorMessage = "读取音乐失败：\(error.localizedDescription)" } }
         }
     }
@@ -165,6 +192,7 @@ final class WatchLibrary: NSObject, ObservableObject, WCSessionDelegate {
             let destination = self.rootURL.appendingPathComponent(name, isDirectory: true)
             guard !self.fileManager.fileExists(atPath: destination.path) else { throw self.libraryError("该目录已存在") }
             try self.fileManager.moveItem(at: source, to: destination)
+            self.favorites.updateFolder(oldName, to: name)
         }
     }
 
@@ -187,6 +215,7 @@ final class WatchLibrary: NSObject, ObservableObject, WCSessionDelegate {
             guard !self.fileManager.fileExists(atPath: destination.path) else { throw self.libraryError("目标位置有同名歌曲，请先重命名") }
             guard self.fileManager.fileExists(atPath: destination.deletingLastPathComponent().path) else { throw self.libraryError("目标目录已不存在") }
             try self.fileManager.moveItem(at: track, to: destination)
+            self.favorites.updateTrack(track, to: destination)
         }
     }
 
@@ -194,12 +223,16 @@ final class WatchLibrary: NSObject, ObservableObject, WCSessionDelegate {
         guard owns(track) else { fail("歌曲位置无效。", completion: completion); return }
         mutate(completion: completion) {
             try self.fileManager.removeItem(at: track)
+            self.favorites.updateTrack(track, to: nil)
         }
     }
 
     func deleteFolder(_ input: String, completion: @escaping (Bool) -> Void = { _ in }) {
         guard let name = safeComponent(input) else { fail("目录名称无效。", completion: completion); return }
-        mutate(completion: completion) { try self.fileManager.removeItem(at: self.rootURL.appendingPathComponent(name, isDirectory: true)) }
+        mutate(completion: completion) {
+            try self.fileManager.removeItem(at: self.rootURL.appendingPathComponent(name, isDirectory: true))
+            self.favorites.updateFolder(name, to: nil)
+        }
     }
 
     private func owns(_ url: URL) -> Bool {

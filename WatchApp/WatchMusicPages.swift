@@ -1,12 +1,12 @@
 import AVFoundation
 import SwiftUI
 
-private enum WatchMusicPage: Hashable {
-    case library, player
+private enum WatchTrackCollection: Hashable {
+    case all, favorites, folder(String)
 }
 
 private enum WatchLibraryRoute: Hashable {
-    case tracks(folder: String?)
+    case tracks(WatchTrackCollection)
     case info
     case manageTrack(URL), renameTrack(URL), moveTrack(URL)
     case manageFolder(String), renameFolder(String)
@@ -17,7 +17,7 @@ struct WatchMusicPages: View {
     @EnvironmentObject private var player: WatchPlayer
     @Environment(\.watchContentViewport) private var viewport
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selection = WatchMusicPage.library
+    @State private var page: Int? = 0
     @State private var path: [WatchLibraryRoute] = []
 
     private var libraryTopInset: CGFloat {
@@ -37,37 +37,53 @@ struct WatchMusicPages: View {
         }
     }
 
-    private var playerPage: some View {
-        WatchLocalNowPlayingView(isSelected: selection == .player, returnToLibrary: { select(.library) })
-    }
+    private var showingPlayer: Bool { !(page ?? 0).isMultiple(of: 2) }
 
     var body: some View {
-        Group {
-            if let viewport, viewport.orientation.isLandscape {
-                // watchOS sizes TabView pages to the physical portrait display.
-                // Native scroll paging follows the rotated display's axes.
-                let size = viewport.metrics.logicalSize
-                ScrollView(.horizontal) {
-                    HStack(spacing: 0) {
-                        libraryPage.frame(width: size.width, height: size.height).id(WatchMusicPage.library)
-                        playerPage.frame(width: size.width, height: size.height).id(WatchMusicPage.player)
+        GeometryReader { geometry in
+            let size = viewport?.metrics.logicalSize ?? geometry.size
+            // Only the targets repeat. One live navigation stack keeps the scroll
+            // position and one player owns the Crown, dialogs and immersion timer.
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) {
+                    ForEach(-2...2, id: \.self) { index in
+                        Color.clear.frame(width: size.width, height: size.height).id(index)
                     }
-                    .scrollTargetLayout()
                 }
-                .defaultScrollAnchor(selection == .player ? .trailing : .leading)
-                .scrollIndicators(.hidden)
-                .scrollTargetBehavior(.paging)
-                .scrollPosition(id: Binding(
-                    get: { selection },
-                    set: { if let page = $0 { selection = page } }
-                ), anchor: .center)
-            } else {
-                TabView(selection: $selection) {
-                    libraryPage.tag(WatchMusicPage.library)
-                    playerPage.tag(WatchMusicPage.player)
+                .scrollTargetLayout()
+                .overlay {
+                    HStack(spacing: 0) {
+                        libraryPage
+                            .frame(width: size.width, height: size.height)
+                            .loopingPage()
+                            .accessibilityHidden(showingPlayer)
+                        WatchLocalNowPlayingView(isSelected: showingPlayer, returnToLibrary: { select(0) })
+                            .frame(width: size.width, height: size.height)
+                            .loopingPage()
+                            .accessibilityHidden(!showingPlayer)
+                    }
+                    .offset(x: size.width / 2)
                 }
-                .tabViewStyle(.page(indexDisplayMode: .never))
+                .onGeometryChange(for: Bool.self) { proxy in
+                    let x = proxy.frame(in: .scrollView(axis: .horizontal)).minX
+                    return abs(x + 2 * size.width) >= 2 * size.width - 0.5
+                } action: { atEdge in
+                    if atEdge && abs(page ?? 0) == 2 {
+                        // Recenter only after the native page animation settles.
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { page = 0 }
+                    }
+                }
             }
+            .defaultScrollAnchor(UnitPoint(x: CGFloat((page ?? 0) + 2) / 4, y: 0.5))
+            .scrollIndicators(.hidden)
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $page, anchor: .center)
+            // A quarter turn changes the native paging stride. Recreate its
+            // coordinate space at the selected page, not at the old pixel offset.
+            .frame(width: size.width, height: size.height)
+            .id(viewport?.orientation.isLandscape)
         }
         .ignoresSafeArea()
         .alert(L10n.text("音乐提示"), isPresented: Binding(
@@ -81,17 +97,17 @@ struct WatchMusicPages: View {
         #endif
     }
 
-    private func showPlayer() { select(.player) }
+    private func showPlayer() { select(1) }
 
-    private func select(_ page: WatchMusicPage) {
-        withAnimation(reduceMotion ? nil : .default) { selection = page }
+    private func select(_ index: Int) {
+        withAnimation(reduceMotion ? nil : .default) { page = index }
     }
 
     @ViewBuilder
     private func destination(_ route: WatchLibraryRoute) -> some View {
         switch route {
-        case .tracks(let folder):
-            WatchTrackListView(folderName: folder, showPlayer: showPlayer,
+        case .tracks(let collection):
+            WatchTrackListView(collection: collection, showPlayer: showPlayer,
                                manageTrack: { path.append(.manageTrack($0)) })
         case .info:
             WatchLibraryInfoView()
@@ -149,10 +165,8 @@ struct WatchMusicPages: View {
     }
 
     private func finishFolderEdit(_ folder: String, tracks: [URL]) {
-        for track in tracks where !FileManager.default.fileExists(atPath: track.path) {
-            player.removeFromQueue(track)
-        }
-        close(.tracks(folder: folder))
+        player.removeFromQueue(tracks.filter { !FileManager.default.fileExists(atPath: $0.path) })
+        close(.tracks(.folder(folder)))
     }
 
     #if DEBUG && targetEnvironment(simulator)
@@ -165,18 +179,30 @@ struct WatchMusicPages: View {
             let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             let fixture = documents.appendingPathComponent("Music/UI预览/测试旋律.flac")
             if FileManager.default.fileExists(atPath: fixture.path) { player.prepareLayoutPreview(fixture) }
-            selection = .player
+            page = 1
         } else if arguments.contains("-preview-track-list") || arguments.contains("-preview-track-list-direct") {
-            path = [.tracks(folder: nil)]
+            path = [.tracks(.all)]
         } else if arguments.contains("-preview-watch-info") {
             path = [.info]
         } else if arguments.contains("-preview-watch-folder-actions") || arguments.contains("-preview-watch-rename-folder") {
             let folder = "Evening Run Playlist"
-            path = [.tracks(folder: folder), .manageFolder(folder)]
+            path = [.tracks(.folder(folder)), .manageFolder(folder)]
             if arguments.contains("-preview-watch-rename-folder") { path.append(.renameFolder(folder)) }
         }
     }
     #endif
+}
+
+private extension View {
+    /// Move a page to the opposite side only while it is completely outside
+    /// the viewport. The native scroll view owns the interactive transition.
+    func loopingPage() -> some View {
+        visualEffect { content, proxy in
+            let period = max(1, 2 * proxy.size.width)
+            let x = proxy.frame(in: .scrollView(axis: .horizontal)).minX
+            return content.offset(x: -(x / period).rounded() * period)
+        }
+    }
 }
 
 private struct FolderListView: View {
@@ -200,8 +226,11 @@ private struct FolderListView: View {
                         }
                     }
                 }
-                NavigationLink(value: WatchLibraryRoute.tracks(folder: nil)) {
+                NavigationLink(value: WatchLibraryRoute.tracks(.all)) {
                     WatchListLabel(L10n.text("全部歌曲"), symbol: "music.note.list", color: .pink, count: library.trackCount)
+                }
+                NavigationLink(value: WatchLibraryRoute.tracks(.favorites)) {
+                    WatchListLabel(L10n.text("喜欢"), symbol: "heart.fill", color: .pink, count: library.favoriteTracks.count)
                 }
                 if library.isReceiving && library.lanReception == nil {
                     HStack { ProgressView().controlSize(.mini); Text(L10n.text("正在保存歌曲…")).font(.caption2) }
@@ -226,7 +255,7 @@ private struct FolderListView: View {
                     }
                 }
                 ForEach(library.folders) { folder in
-                    NavigationLink(value: WatchLibraryRoute.tracks(folder: folder.name)) {
+                    NavigationLink(value: WatchLibraryRoute.tracks(.folder(folder.name))) {
                         WatchListLabel(folder.name, symbol: "folder.fill", color: .blue, count: folder.tracks.count)
                     }
                 }
@@ -246,13 +275,16 @@ private struct FolderListView: View {
 private struct WatchTrackListView: View {
     @EnvironmentObject private var library: WatchLibrary
     @EnvironmentObject private var player: WatchPlayer
-    let folderName: String?
+    let collection: WatchTrackCollection
     let showPlayer: () -> Void
     let manageTrack: (URL) -> Void
 
     private var tracks: [URL] {
-        guard let folderName else { return library.allTracks }
-        return library.folders.first { $0.name == folderName }?.tracks ?? []
+        switch collection {
+        case .all: return library.allTracks
+        case .favorites: return library.favoriteTracks
+        case .folder(let name): return library.folders.first { $0.name == name }?.tracks ?? []
+        }
     }
 
     var body: some View {
@@ -286,9 +318,10 @@ private struct WatchTrackListView: View {
                 .accessibilityAction(named: L10n.format("管理 %@", name)) { manageTrack(track) }
             }
             if items.isEmpty {
-                Text(L10n.text("此处还没有歌曲")).font(.caption).foregroundStyle(.secondary)
+                Text(collection == .favorites ? L10n.text("轻点播放页的爱心，将歌曲加入喜欢。") : L10n.text("此处还没有歌曲"))
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            if let folderName {
+            if case .folder(let folderName) = collection {
                 NavigationLink(value: WatchLibraryRoute.manageFolder(folderName)) {
                     WatchListLabel(L10n.text("管理此目录"), symbol: "folder.badge.gearshape", color: .blue)
                 }

@@ -23,7 +23,7 @@ def main():
     parser.add_argument("device", help="booted watchOS simulator UUID")
     parser.add_argument("app", type=Path, help="Debug Watch .app with crown diagnostics")
     scenario = parser.add_mutually_exclusive_group()
-    scenario.add_argument("--dialog", action="store_true", help="verify a presented speed dialog prevents volume focus")
+    scenario.add_argument("--dialog", action="store_true", help="verify a presented deletion dialog prevents volume focus")
     scenario.add_argument("--cycle", action="store_true", help="exercise actual dialog presentation, closure and return to the library tab")
     scenario.add_argument("--volume-feedback", action="store_true", help="verify HUD rendering and auto-hide using volume event fixtures")
     parser.add_argument("--trace-output", type=Path)
@@ -63,7 +63,7 @@ def main():
         trace.unlink(missing_ok=True)
         launch = ["launch", arguments.device, bundle, "-preview-player", "-preview-crown-trace"]
         if arguments.dialog:
-            launch.append("-preview-playback-rate")
+            launch.append("-preview-delete-dialog")
         if arguments.cycle:
             launch.append("-preview-crown-cycle")
         if arguments.volume_feedback:

@@ -115,9 +115,17 @@ final class MusicPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         self.publishNowPlayingInfo = publishNowPlayingInfo
         super.init()
         let defaults = UserDefaults.standard
-        mode = PlaybackMode(rawValue: defaults.string(forKey: "player.mode") ?? "") ?? .sequential
+        let savedMode = defaults.string(forKey: "player.mode")
+        mode = PlaybackMode.selectable.first { $0.rawValue == savedMode } ?? .sequential
+        #if os(watchOS)
+        // Migrate the removed list-repeat option and never leave the Watch
+        // playing at a speed the user can no longer adjust.
+        if let savedMode, savedMode != mode.rawValue { defaults.set(mode.rawValue, forKey: "player.mode") }
+        if defaults.object(forKey: "player.rate") != nil { defaults.removeObject(forKey: "player.rate") }
+        #else
         playbackRate = defaults.double(forKey: "player.rate")
         if !(0.5...2).contains(playbackRate) { playbackRate = 1 }
+        #endif
         // Earlier builds persisted a separate app gain. Remove it so system
         // volume remains the only user-controlled level, including after upgrade.
         if defaults.object(forKey: "player.volume") != nil { defaults.removeObject(forKey: "player.volume") }
@@ -307,7 +315,7 @@ final class MusicPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func skip(seconds: Double) { seek(to: elapsed + seconds) }
 
     func cycleMode() {
-        let all = PlaybackMode.allCases
+        let all = PlaybackMode.selectable
         let index = all.firstIndex(of: mode) ?? 0
         mode = all[(index + 1) % all.count]
         UserDefaults.standard.set(mode.rawValue, forKey: "player.mode")
@@ -435,14 +443,27 @@ final class MusicPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func removeFromQueue(_ url: URL) {
+        removeFromQueue([url])
+    }
+
+    func removeFromQueue(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
         if isPreparing { cancelPlaybackActivation(); releaseAudioResourcesIfIdle() }
-        if currentURL == url { stop() }
-        else {
-            queue.removeAll { $0 == url }
-            history.removeAll { $0 == url }
+        let removed = Set(urls)
+        history.removeAll { removed.contains($0) }
+        guard let currentURL, removed.contains(currentURL) else {
+            queue.removeAll { removed.contains($0) }
             savePlayback()
             updateNowPlaying()
+            return
         }
+        #if os(watchOS)
+        // Filter the entire deleted folder before loading a replacement track.
+        let index = queue.prefix { $0 != currentURL }.filter { !removed.contains($0) }.count
+        selectReplacement(at: index, in: queue.filter { !removed.contains($0) })
+        #else
+        stop()
+        #endif
     }
 
     func playQueueItem(at index: Int) {
@@ -464,6 +485,10 @@ final class MusicPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             updateNowPlaying()
             return
         }
+        selectReplacement(at: index, in: remaining)
+    }
+
+    private func selectReplacement(at index: Int, in remaining: [URL]) {
         guard !remaining.isEmpty else { stop(); return }
         let next = remaining[min(index, remaining.count - 1)]
         let shouldPlay = isPlaying

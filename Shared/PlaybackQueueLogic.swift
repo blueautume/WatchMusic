@@ -2,6 +2,13 @@ import Foundation
 
 enum PlaybackMode: String, Codable, CaseIterable {
     case sequential, repeatAll, repeatOne, shuffle
+
+    #if os(watchOS)
+    static let selectable: [PlaybackMode] = [.sequential, .repeatOne, .shuffle]
+    #else
+    static let selectable = allCases
+    #endif
+
     var title: String {
         switch self {
         case .sequential: return L10n.text("顺序播放")

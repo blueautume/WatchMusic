@@ -84,7 +84,7 @@ struct WatchPlaybackLayout {
     let artworkFrame: CGRect
     let titleFrame: CGRect
     let progressFrame: CGRect
-    let optionsHeight: CGFloat
+    let optionsFrame: CGRect
     let transportHeight: CGFloat
     let horizontalInset: CGFloat
     let spacing: CGFloat
@@ -102,14 +102,14 @@ struct WatchPlaybackLayout {
             $0.metadata + $0.options + $0.transport + max($0.bottom, minimumBottom) + 3 * minimumSpacing <= height
         } ?? (metadata: 28, options: 30, transport: 40, bottom: 8)
         let metadataHeight = profile.metadata
-        optionsHeight = profile.options
+        let optionsHeight = profile.options
         transportHeight = profile.transport
         compact = metadataHeight < 60 || size.width < 180
         tight = metadataHeight <= 34
         let artworkSize: CGFloat = tight ? metadataHeight : (compact ? 40 : 54)
         horizontalInset = size.width < 180 ? 12 : 14
         let bottomInset = max(minimumBottom, profile.bottom)
-        // Equal gaps separate metadata, progress, playback options and transport.
+        // Equal gaps separate metadata, playback options, progress and transport.
         spacing = max(0, (height - metadataHeight - optionsHeight - transportHeight - bottomInset) / 3)
         let leading = max(horizontalInset, insets?.metadataLeading ?? 0)
         let trailing = max(horizontalInset, insets?.metadataTrailing ?? 0)
@@ -119,9 +119,10 @@ struct WatchPlaybackLayout {
         titleFrame = CGRect(x: titleX, y: top, width: max(0, size.width - trailing - titleX), height: metadataHeight)
         let progressLeading = max(leading, insets?.bottomControlLeading ?? 0)
         let progressTrailing = max(trailing, insets?.bottomControlTrailing ?? 0)
-        progressFrame = CGRect(x: progressLeading, y: titleFrame.maxY + spacing,
-                               width: max(0, size.width - progressLeading - progressTrailing),
-                               height: WatchPlaybackProgress.height)
+        optionsFrame = CGRect(x: progressLeading, y: titleFrame.maxY + spacing,
+                              width: max(0, size.width - progressLeading - progressTrailing), height: optionsHeight)
+        progressFrame = CGRect(x: optionsFrame.minX, y: optionsFrame.maxY + spacing,
+                               width: optionsFrame.width, height: WatchPlaybackProgress.height)
     }
 }
 

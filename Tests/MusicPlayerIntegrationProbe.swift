@@ -10,6 +10,13 @@ import MediaPlayer
 @main
 struct MusicPlayerIntegrationProbe {
     @MainActor static var assertions = 0
+    #if os(watchOS)
+    private static let restoredRate = 1.0
+    private static let modeCycle: [PlaybackMode] = [.sequential, .repeatOne, .shuffle, .sequential]
+    #else
+    private static let restoredRate = 1.25
+    private static let modeCycle: [PlaybackMode] = [.repeatAll, .repeatOne, .shuffle, .sequential, .repeatAll]
+    #endif
 
     @MainActor
     static func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
@@ -115,7 +122,13 @@ struct MusicPlayerIntegrationProbe {
         try check(abs(engine.elapsed - 5) < 0.15, "session restores elapsed position")
         try check(abs(engine.duration - 16) < 0.15, "decoder exposes duration")
         try check(!engine.isPlaying && !engine.isPreparing, "restoration never starts playback or route activation")
-        try check(engine.mode == .repeatAll && engine.playbackRate == 1.25, "preferences restored")
+        try check(engine.mode == modeCycle.first && engine.playbackRate == restoredRate, "platform preferences restored")
+        #if os(watchOS)
+        try check(defaults.string(forKey: "player.mode") == PlaybackMode.sequential.rawValue,
+                  "legacy list repeat is migrated to sequential on Watch")
+        try check(defaults.object(forKey: "player.rate") == nil && restoredDecoder?.rate == 1,
+                  "a hidden speed preference cannot affect Watch playback")
+        #endif
         try check(restoredDecoder?.volume == 1, "legacy reduced app gain cannot attenuate restored audio")
         try check(defaults.object(forKey: "player.volume") == nil, "legacy app gain preference is removed")
         try check((systemInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? NSNumber)?.doubleValue == 0,
@@ -192,6 +205,14 @@ struct MusicPlayerIntegrationProbe {
         try check([a, b, c].allSatisfy { manager.fileExists(atPath: $0.path) }, "queue edits never delete audio files")
         engine.stop()
         player = nil
+        for (current, next) in zip(modeCycle, modeCycle.dropFirst()) {
+            let fresh = MusicPlayer(makeAudioPlayer: { try SilentCompletionDecoder(contentsOf: $0) })
+            try check(fresh.mode == current, "relaunch without a playback session restores \(current)")
+            fresh.cycleMode()
+            try check(fresh.mode == next && defaults.string(forKey: "player.mode") == next.rawValue,
+                      "mode tap persists \(next) immediately")
+            fresh.stop()
+        }
         print("CORE_PLAYER_PASS: \(assertions) restore/seek/queue assertions")
 
         // A previously muted app must also recover when its slider disappears.
@@ -230,7 +251,7 @@ struct MusicPlayerIntegrationProbe {
         try check(activations.count == 1 && completionEngine.isPreparing, "resume waits for route activation")
         activations.removeFirst()(true, nil)
         try check(completionEngine.isPlaying, "successful activation marks decoder playing")
-        try check((completionInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? NSNumber)?.doubleValue == 1.25,
+        try check((completionInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? NSNumber)?.doubleValue == restoredRate,
                   "successful playback publishes its real rate to system controls")
         completionEngine.pause()
         try check((completionInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? NSNumber)?.doubleValue == 0,
@@ -330,6 +351,9 @@ struct MusicPlayerIntegrationProbe {
         try await runAudioOutputCancellationTests(tracks: [a, b, c], snapshot: snapshot)
         try await runNativeSessionPipelineTests(tracks: [a, b, c], snapshot: snapshot)
         try await runEnergyLifecycleTests(tracks: [a, b, c], snapshot: snapshot)
+        #if os(watchOS)
+        try runWatchDeletionTests(tracks: [a, b, c], snapshot: snapshot)
+        #endif
 
         // Optional real fixtures verify bounded embedded artwork on both platforms.
         for argument in arguments.dropFirst() {
@@ -369,6 +393,52 @@ struct MusicPlayerIntegrationProbe {
             player = nil
         }
     }
+
+    #if os(watchOS)
+    @MainActor
+    private static func runWatchDeletionTests(tracks: [URL], snapshot: Session) throws {
+        let defaults = UserDefaults.standard
+        let a = tracks[0], b = tracks[1], c = tracks[2]
+        let saved = try JSONEncoder().encode(snapshot)
+        func fixture() -> MusicPlayer {
+            MusicPlayer(makeAudioPlayer: { try SilentCompletionDecoder(contentsOf: $0) },
+                        activateAudioSession: { $0(true, nil) },
+                        audioOutputPorts: { [AudioOutputPort(kind: .bluetooth, name: "Probe Headphones")] },
+                        deactivateAudioSession: {}, publishNowPlayingInfo: { _ in })
+        }
+        defaults.set(saved, forKey: "player.session")
+        let batch = fixture()
+        batch.removeFromQueue([a, b])
+        try check(batch.currentURL == c && batch.queue == [c] && !batch.isPlaying,
+                  "folder removal skips all invalidated paths at once")
+        batch.stop()
+
+        // These are disposable copies created in the probe's own temporary folder.
+        defaults.set(saved, forKey: "player.session")
+        let engine = fixture()
+        engine.resume()
+        try check(engine.isPlaying && engine.currentURL == a, "deletion fixture starts in playback")
+        try FileManager.default.removeItem(at: a)
+        engine.removeFromQueue(a)
+        try check(engine.isPlaying && engine.queue == [b, c] && engine.currentURL == b && engine.elapsed < 0.15,
+                  "deleting the playing song continues at the beginning of the next song")
+        engine.pause()
+        try FileManager.default.removeItem(at: b)
+        engine.removeFromQueue(b)
+        try check(!engine.isPlaying && engine.queue == [c] && engine.currentURL == c,
+                  "deleting the paused song keeps the replacement paused")
+        let restored = fixture()
+        try check(!restored.isPlaying && restored.queue == [c] && restored.currentURL == c,
+                  "a fresh player restores only the surviving selection")
+        try FileManager.default.removeItem(at: c)
+        restored.removeFromQueue(c)
+        try check(restored.queue.isEmpty && restored.currentURL == nil && !restored.isPlaying
+                  && defaults.data(forKey: "player.session") == nil,
+                  "deleting the last song clears both playback and the saved session")
+        engine.stop()
+        print("WATCH_LIBRARY_DELETION_PASS")
+    }
+    #endif
 
     @MainActor
     private static func runAudioOutputIntentTests(tracks: [URL], snapshot: Session) async throws {
@@ -1076,7 +1146,7 @@ struct MusicPlayerIntegrationProbe {
         func pausedMedia(_ engine: MusicPlayer, _ state: PlayerEnergyState, position: Double = 6) throws {
             try check(engine.currentURL == a && engine.queue == tracks,
                       "energy cleanup preserves the selected song and queue")
-            try check(abs(engine.elapsed - position) < 0.15 && engine.playbackRate == 1.25,
+            try check(abs(engine.elapsed - position) < 0.15 && engine.playbackRate == restoredRate,
                       "energy cleanup preserves position and playback speed")
             try check(state.systemInfo?[MPNowPlayingInfoPropertyPlaybackQueueCount] as? Int == tracks.count
                       && (state.systemInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? NSNumber)?.doubleValue == 0,
@@ -1118,7 +1188,7 @@ struct MusicPlayerIntegrationProbe {
             engine.resume()
             try finish(state)
             try check(engine.isPlaying && state.decoders.count == 1 && abs(engine.elapsed - 6) < 0.15
-                      && decoder.prepareCount == prepared + 1 && decoder.rate == 1.25,
+                      && decoder.prepareCount == prepared + 1 && decoder.rate == Float(restoredRate),
                       "released decoder resumes the same position and speed without rebuilding the queue")
             engine.setApplicationInBackground(true)
             try check(engine.isPlaying && state.sessionIsActive && state.deactivations == 1,

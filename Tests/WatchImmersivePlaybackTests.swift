@@ -280,13 +280,13 @@ struct WatchImmersivePlaybackTests {
         check(bounds.contains(progress) && progress.width >= 100 && progress.height == 4,
               context + ": the progress bar remains visible and useful")
         check(!overlaps(progress, metrics.clockFrame), context + ": the progress bar clears the clock")
-        check(progress.minY >= max(layout.artworkFrame.maxY, layout.titleFrame.maxY) + 3 - epsilon,
-              context + ": progress stays below the metadata")
-        check(layout.spacing >= 3 - epsilon, context + ": progress and controls remain separated")
-        let options = CGRect(x: progress.minX, y: progress.maxY + layout.spacing,
-                             width: progress.width, height: layout.optionsHeight)
-        check(!overlaps(options, metrics.clockFrame), context + ": the options below progress clear the clock")
-        let controlsBottom = options.maxY + layout.spacing + layout.transportHeight
+        let options = layout.optionsFrame
+        check(options.minY >= max(layout.artworkFrame.maxY, layout.titleFrame.maxY) + 3 - epsilon,
+              context + ": playback options stay below the metadata")
+        check(!overlaps(options, metrics.clockFrame), context + ": the options clear the clock")
+        check(close(progress.minY, options.maxY + layout.spacing) && layout.spacing >= 3 - epsilon,
+              context + ": progress stays under the options with a clear gap")
+        let controlsBottom = progress.maxY + layout.spacing + layout.transportHeight
         check(controlsBottom <= bounds.height - insets.bottomControlBottom + epsilon,
               context + ": progress never pushes transport controls into the bottom inset")
         check(layout.transportHeight >= 44, context + ": play/pause keeps its touch target")

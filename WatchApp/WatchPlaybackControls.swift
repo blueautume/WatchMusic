@@ -1,14 +1,16 @@
 import SwiftUI
 import WatchKit
 
-/// TabView can keep an adjacent page mounted. Only the selected playback
+/// Paging keeps the adjacent page mounted. Only the selected playback
 /// page may request Crown focus, handle Double Tap, or start the idle timer.
 struct WatchLocalNowPlayingView: View {
     @EnvironmentObject private var player: WatchPlayer
+    @EnvironmentObject private var library: WatchLibrary
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isLuminanceReduced) private var reducedLuminance
-    @State private var activeDialog: PlaybackDialog?
+    @State private var deletionTarget: URL?
+    @State private var deleting = false
     @State private var isOnScreen = false
     @State private var crown = WatchCrownVolumeControl.Coordinator()
     @State private var immersion = WatchImmersivePlayback()
@@ -20,14 +22,17 @@ struct WatchLocalNowPlayingView: View {
         let isInteractive: Bool
     }
     #if DEBUG && targetEnvironment(simulator)
-    @State private var previewApplied = false
+    @State private var previewDeletionPending = ProcessInfo.processInfo.arguments.contains("-preview-delete-dialog")
     @State private var previewImmersionCycleApplied = false
     #endif
 
     private var choosingOutput: Bool { player.isSelectingAudioOutput }
 
     private var acceptsInput: Bool {
-        isSelected && isOnScreen && scenePhase == .active && activeDialog == nil && !choosingOutput && player.currentURL != nil
+        #if DEBUG && targetEnvironment(simulator)
+        if previewDeletionPending { return false }
+        #endif
+        return isSelected && isOnScreen && scenePhase == .active && deletionTarget == nil && !choosingOutput && player.currentURL != nil
     }
 
     private var isPlaying: Bool {
@@ -42,7 +47,7 @@ struct WatchLocalNowPlayingView: View {
     private var immersionAvailability: WatchImmersivePlayback.Availability {
         .init(isSelected: isSelected, isBackground: scenePhase == .background,
               hasTrack: player.currentURL != nil, isPlaying: isPlaying,
-              isObstructed: activeDialog != nil || choosingOutput, isPreparing: player.isPreparing)
+              isObstructed: deletionTarget != nil || choosingOutput, isPreparing: player.isPreparing)
     }
 
     private var isInteractive: Bool { scenePhase == .active && !reducedLuminance }
@@ -55,14 +60,16 @@ struct WatchLocalNowPlayingView: View {
                                     canPresent: isOnScreen && immersionAvailability == .ready,
                                     isInteractive: isInteractive)
         ZStack {
-            if player.currentURL != nil {
+            if let track = player.currentURL {
                 WatchPlaybackPageContent(
                     acceptsInput: acceptsInput,
                     isPlaying: isPlaying,
                     isImmersive: immersion.isImmersive,
                     showControls: registerInteraction,
-                    chooseSpeed: { activeDialog = .speed },
-                    chooseSleep: { activeDialog = .sleep },
+                    isFavorite: library.isFavorite(track),
+                    toggleFavorite: { library.toggleFavorite(track) },
+                    confirmDeletion: { deletionTarget = track },
+                    deleting: deleting,
                     chooseOutput: { player.requestAudioOutput() }
                 )
             } else if player.isPreparing {
@@ -101,29 +108,42 @@ struct WatchLocalNowPlayingView: View {
             }
         }
         .ignoresSafeArea(.container, edges: .all)
-        .confirmationDialog(activeDialog?.title ?? "", isPresented: dialogPresented, titleVisibility: .visible) {
-            dialogActions
-        }
-        .onAppear {
-            WatchCrownDiagnostics.record("page-appeared")
-            traceNavigation("appeared")
-            isOnScreen = true
-            #if DEBUG && targetEnvironment(simulator)
-            if !previewApplied {
-                previewApplied = true
-                let arguments = ProcessInfo.processInfo.arguments
-                if arguments.contains("-preview-playback-rate") { activeDialog = .speed }
-                if arguments.contains("-preview-sleep-timer") { activeDialog = .sleep }
+        .confirmationDialog(L10n.text("从手表删除歌曲？"), isPresented: dialogPresented,
+                            titleVisibility: .visible, presenting: deletionTarget) { track in
+            Button(L10n.text("删除"), role: .destructive) {
+                // Playback can advance while the dialog is open. Only remove the displayed file.
+                deleting = true
+                library.deleteTrack(track) { success in
+                    deleting = false
+                    if success { player.removeFromQueue(track) }
+                }
             }
-            #endif
+            Button(L10n.text("取消"), role: .cancel) {}
+        } message: { track in
+            Text(track.deletingPathExtension().lastPathComponent + "\n" + L10n.text("手机副本会保留。"))
+        }
+        .onAppear { isOnScreen = true }
+        .onChange(of: isSelected, initial: true) { wasSelected, selected in
+            if selected {
+                WatchCrownDiagnostics.record("page-appeared")
+                traceNavigation("appeared")
+                #if DEBUG && targetEnvironment(simulator)
+                if previewDeletionPending {
+                    deletionTarget = player.currentURL
+                    previewDeletionPending = false
+                }
+                #endif
+            } else if wasSelected {
+                WatchCrownDiagnostics.record("page-disappeared")
+                traceNavigation("disappeared")
+                crown.resignFocus()
+                deletionTarget = nil
+            }
         }
         .onDisappear {
-            WatchCrownDiagnostics.record("page-disappeared")
-            traceNavigation("disappeared")
-            // A cached native tab may disappear without dismantling its bridge.
             crown.resignFocus()
             isOnScreen = false
-            activeDialog = nil
+            deletionTarget = nil
             // Preserve the deadline if wrist-down detaches the frontmost view.
             if !isSelected || scenePhase == .active { immersion.suspend() }
         }
@@ -180,11 +200,11 @@ struct WatchLocalNowPlayingView: View {
                 try await Task.sleep(for: .milliseconds(400))
                 guard isSelected && isOnScreen else { return }
                 WatchCrownDiagnostics.record("cycle-dialog-open")
-                activeDialog = .speed
+                deletionTarget = player.currentURL
                 try await Task.sleep(for: .milliseconds(600))
                 guard isSelected && isOnScreen else { return }
                 WatchCrownDiagnostics.record("cycle-dialog-close")
-                activeDialog = nil
+                deletionTarget = nil
                 try await Task.sleep(for: .milliseconds(600))
                 guard isSelected && isOnScreen else { return }
                 WatchCrownDiagnostics.record("cycle-page-dismiss")
@@ -209,38 +229,7 @@ struct WatchLocalNowPlayingView: View {
     }
 
     private var dialogPresented: Binding<Bool> {
-        Binding(get: { activeDialog != nil }, set: { if !$0 { activeDialog = nil } })
-    }
-
-    @ViewBuilder private var dialogActions: some View {
-        switch activeDialog {
-        case .speed:
-            ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
-                Button {
-                    player.setRate(rate)
-                    activeDialog = nil
-                } label: {
-                    if player.playbackRate == rate { Label(String(format: "%g×", rate), systemImage: "checkmark") }
-                    else { Text(String(format: "%g×", rate)) }
-                }
-            }
-        case .sleep:
-            ForEach([15, 30, 45, 60], id: \.self) { minutes in
-                Button(L10n.format("%@ 分钟", String(describing: minutes))) {
-                    player.setSleepTimer(minutes: minutes)
-                    activeDialog = nil
-                }
-            }
-            if player.sleepTimerDeadline != nil {
-                Button(L10n.text("关闭定时"), role: .destructive) {
-                    player.setSleepTimer(minutes: nil)
-                    activeDialog = nil
-                }
-            }
-        case nil:
-            EmptyView()
-        }
-        Button(L10n.text("取消"), role: .cancel) { activeDialog = nil }
+        Binding(get: { deletionTarget != nil }, set: { if !$0 { deletionTarget = nil } })
     }
 }
 
@@ -251,8 +240,10 @@ private struct WatchPlaybackPageContent: View {
     let isPlaying: Bool
     let isImmersive: Bool
     let showControls: () -> Void
-    let chooseSpeed: @MainActor () -> Void
-    let chooseSleep: @MainActor () -> Void
+    let isFavorite: Bool
+    let toggleFavorite: @MainActor () -> Void
+    let confirmDeletion: @MainActor () -> Void
+    let deleting: Bool
     let chooseOutput: @MainActor () -> Void
 
     private var audioOutput: AudioOutputPresentation {
@@ -296,14 +287,16 @@ private struct WatchPlaybackPageContent: View {
             let layout = WatchPlaybackLayout(size: geometry.size, insets: pageInsets)
             ZStack(alignment: .topLeading) {
                 VStack(spacing: layout.spacing) {
-                    playbackOptions(height: layout.optionsHeight)
-                        .padding(.leading, layout.progressFrame.minX - layout.horizontalInset)
-                        .padding(.trailing, geometry.size.width - layout.progressFrame.maxX - layout.horizontalInset)
+                    playbackOptions(height: layout.optionsFrame.height)
+                        .padding(.leading, layout.optionsFrame.minX - layout.horizontalInset)
+                        .padding(.trailing, geometry.size.width - layout.optionsFrame.maxX - layout.horizontalInset)
+                    // The animated layout draws the bar in this gap in normal mode.
                     mainControls(height: layout.transportHeight)
+                        .padding(.top, layout.progressFrame.height + layout.spacing)
                         .padding(.leading, max(0, (pageInsets?.bottomControlLeading ?? 0) - layout.horizontalInset))
                         .padding(.trailing, max(0, (pageInsets?.bottomControlTrailing ?? 0) - layout.horizontalInset))
                 }
-                .padding(.top, layout.progressFrame.maxY + layout.spacing)
+                .padding(.top, layout.optionsFrame.minY)
                 .padding(.horizontal, layout.horizontalInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .opacity(isImmersive ? 0 : 1)
@@ -366,10 +359,13 @@ private struct WatchPlaybackPageContent: View {
         HStack(spacing: 4) {
             option(symbol: player.mode.symbol, active: player.mode != .sequential, height: height,
                    label: L10n.format("播放模式：%@，轻点切换", String(describing: player.mode.title)), action: player.cycleMode)
-            option(symbol: "speedometer", active: player.playbackRate != 1, height: height,
-                   label: L10n.format("播放速度，%@ 倍", String(describing: player.playbackRate.formatted())), action: chooseSpeed)
-            option(symbol: player.sleepTimerDeadline == nil ? "moon" : "moon.zzz.fill",
-                   active: player.sleepTimerDeadline != nil, height: height, label: L10n.text("睡眠定时"), action: chooseSleep)
+            option(symbol: isFavorite ? "heart.fill" : "heart", active: isFavorite, height: height,
+                   label: isFavorite ? L10n.text("取消喜欢") : L10n.text("喜欢"),
+                   activeColor: .pink, action: toggleFavorite)
+                .disabled(deleting || player.isPreparing)
+            option(symbol: "trash", active: false, height: height,
+                   label: L10n.text("删除歌曲"), action: confirmDeletion)
+                .disabled(deleting || player.isPreparing)
             option(symbol: audioOutput.symbol, active: audioOutput.isConnected, height: height,
                    label: L10n.text("选择音频输出"), action: chooseOutput)
                 .accessibilityValue(outputAccessibilityValue)
@@ -379,11 +375,12 @@ private struct WatchPlaybackPageContent: View {
     }
 
     private func option(symbol: String, active: Bool, height: CGFloat, label: String,
+                        activeColor: Color = AppPalette.accent,
                         action: @escaping @MainActor () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: height < 36 ? 14 : 16, weight: .medium))
-                .foregroundStyle(active ? AppPalette.accent : AppPalette.textSecondary)
+                .foregroundStyle(active ? activeColor : AppPalette.textSecondary)
                 .frame(maxWidth: .infinity).frame(height: height)
                 .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 11))
                 .contentShape(RoundedRectangle(cornerRadius: 11))
@@ -574,11 +571,6 @@ private struct WatchVolumeFeedbackOverlay: View {
         .accessibilityValue(L10n.format("百分之%@", String(describing: Int((feedback.volume * 100).rounded()))))
     }
 
-}
-
-private enum PlaybackDialog: Equatable {
-    case speed, sleep
-    var title: String { self == .speed ? L10n.text("播放速度") : L10n.text("睡眠定时") }
 }
 
 /// The Crown changes system local output volume, without volume polling or
