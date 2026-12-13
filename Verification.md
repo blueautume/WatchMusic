@@ -651,3 +651,13 @@ Apple 的 [setActive 约束](https://developer.apple.com/documentation/avfaudio/
 - 在隔离的 40mm、watchOS 26.5 模拟器，通过 Device Hub 真实坐标点按音乐库入口，观察到系统播放页；点左上角原生 X 后返回音乐库。正常启动保持在音乐库。另检查 49mm 系统页及 40mm 中英文入口，英文标题可换行、无省略截断。[页面截图](Artifacts/Previews/PhoneMediaControl)
 - 本轮未在真实配对 iPhone 上独立验证跨 App 播放命令或物理双指互点；模拟器的无媒体页面、页面进出和既有本地逻辑断言不能替代这些真机验收。
 - TestFlight 上传成功，Xcode 明确返回 `Upload succeeded` / `EXPORT SUCCEEDED`，Apple 已接收并开始处理。[上传凭证](Artifacts/Verification/testflight-1.0.11-13-upload.txt)、[机器可读记录](Artifacts/Verification/watch-phone-media-1.0.11-13.json)。未打开 App Store Connect 网页核对测试组可下载状态或编辑测试说明，未提交 App Store 正式审核。签名归档保存在忽略跟踪的 `Artifacts/Builds/WatchMusic-1.0.11-13.xcarchive`。
+
+## 手表表冠与触屏分页（2026-12-14）
+
+在 watchOS 27.2 模拟器中使用 XCUITest 的 `XCUIDevice.shared.rotateDigitalCrown(delta:velocity:)` 输入表冠事件。先选好一首暂停的歌曲，让首页列表能滚动。
+
+- 在 46 mm 模拟器上从首页左滑到播放页，以 1.2 圈/秒转动 0.85 圈。构建 17 会切回首页。构建 18 保持在播放页，原生音量控件的读数由 0% 变为 9%。沉浸模式下另测 0.72 圈，读数由 0% 变为 5%，保持沉浸。
+- 用手指滑回首页，不触碰列表，正反向转动表冠。40 mm 和 46 mm 模拟器都能上下滚动。进入“全部歌曲”，连续左滑两次回到原列表后，转动表冠使“播放全部”从距屏幕顶部 62 pt 移到 −25 pt，反向转动后回到 62 pt。
+- 横竖屏各连续向两个方向滑动四次，逐次检查当前页按钮可以点按。使用 `Tests/run-watch-crown-mount-probe.py` 的 `--dialog` 和 `--cycle` 验证删除确认期间释放表冠焦点、关闭后恢复、离开播放页后释放。
+
+这些测试覆盖模拟器的系统音量控件和列表滚动。具体音量增量随系统和输出状态变化，物理手表的音量与实际出声仍需真机验证。

@@ -16,8 +16,9 @@ struct WatchMusicPages: View {
     @EnvironmentObject private var library: WatchLibrary
     @EnvironmentObject private var player: WatchPlayer
     @Environment(\.watchContentViewport) private var viewport
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var page: Int? = 0
+    @Environment(\.resetFocus) private var resetFocus
+    @Namespace private var libraryFocus
+    @State private var page = 0
     @State private var path: [WatchLibraryRoute] = []
 
     private var libraryTopInset: CGFloat {
@@ -29,61 +30,35 @@ struct WatchMusicPages: View {
         NavigationStack(path: $path) {
             FolderListView(showPlayer: showPlayer)
                 .watchListPage()
+                .prefersDefaultFocus(!showingPlayer, in: libraryFocus)
                 .safeAreaPadding(.top, libraryTopInset)
                 .ignoresSafeArea(.container, edges: .top)
                 .navigationDestination(for: WatchLibraryRoute.self) { route in
                     destination(route).watchListPage()
+                        .prefersDefaultFocus(!showingPlayer, in: libraryFocus)
                 }
         }
     }
 
-    private var showingPlayer: Bool { !(page ?? 0).isMultiple(of: 2) }
+    private var showingPlayer: Bool { !page.isMultiple(of: 2) }
 
     var body: some View {
-        GeometryReader { geometry in
-            let size = viewport?.metrics.logicalSize ?? geometry.size
-            // Only the targets repeat. One live navigation stack keeps the scroll
-            // position and one player owns the Crown, dialogs and immersion timer.
-            ScrollView(.horizontal) {
-                HStack(spacing: 0) {
-                    ForEach(-2...2, id: \.self) { index in
-                        Color.clear.frame(width: size.width, height: size.height).id(index)
-                    }
+        WatchTouchPager(page: $page, canNavigateBack: !showingPlayer && !path.isEmpty) {
+            libraryPage
+                .focusScope(libraryFocus)
+                .task(id: showingPlayer) {
+                    guard !showingPlayer else { return }
+                    await Task.yield()
+                    if !Task.isCancelled { resetFocus(in: libraryFocus) }
                 }
-                .scrollTargetLayout()
-                .overlay {
-                    HStack(spacing: 0) {
-                        libraryPage
-                            .frame(width: size.width, height: size.height)
-                            .loopingPage()
-                            .accessibilityHidden(showingPlayer)
-                        WatchLocalNowPlayingView(isSelected: showingPlayer, returnToLibrary: { select(0) })
-                            .frame(width: size.width, height: size.height)
-                            .loopingPage()
-                            .accessibilityHidden(!showingPlayer)
-                    }
-                    .offset(x: size.width / 2)
-                }
-                .onGeometryChange(for: Bool.self) { proxy in
-                    let x = proxy.frame(in: .scrollView(axis: .horizontal)).minX
-                    return abs(x + 2 * size.width) >= 2 * size.width - 0.5
-                } action: { atEdge in
-                    if atEdge && abs(page ?? 0) == 2 {
-                        // Recenter only after the native page animation settles.
-                        var transaction = Transaction()
-                        transaction.disablesAnimations = true
-                        withTransaction(transaction) { page = 0 }
-                    }
-                }
-            }
-            .defaultScrollAnchor(UnitPoint(x: CGFloat((page ?? 0) + 2) / 4, y: 0.5))
-            .scrollIndicators(.hidden)
-            .scrollTargetBehavior(.paging)
-            .scrollPosition(id: $page, anchor: .center)
-            // A quarter turn changes the native paging stride. Recreate its
-            // coordinate space at the selected page, not at the old pixel offset.
-            .frame(width: size.width, height: size.height)
-            .id(viewport?.orientation.isLandscape)
+                .allowsHitTesting(!showingPlayer)
+                .accessibilityElement(children: showingPlayer ? .ignore : .contain)
+                .accessibilityHidden(showingPlayer)
+        } player: {
+            WatchLocalNowPlayingView(isSelected: showingPlayer, returnToLibrary: returnToLibrary)
+                .allowsHitTesting(showingPlayer)
+                .accessibilityElement(children: showingPlayer ? .contain : .ignore)
+                .accessibilityHidden(!showingPlayer)
         }
         .ignoresSafeArea()
         .alert(L10n.text("音乐提示"), isPresented: Binding(
@@ -97,10 +72,12 @@ struct WatchMusicPages: View {
         #endif
     }
 
-    private func showPlayer() { select(1) }
+    private func showPlayer() {
+        if !showingPlayer { page += 1 }
+    }
 
-    private func select(_ index: Int) {
-        withAnimation(reduceMotion ? nil : .default) { page = index }
+    private func returnToLibrary() {
+        if showingPlayer { page -= 1 }
     }
 
     @ViewBuilder
@@ -193,15 +170,84 @@ struct WatchMusicPages: View {
     #endif
 }
 
-private extension View {
-    /// Move a page to the opposite side only while it is completely outside
-    /// the viewport. The native scroll view owns the interactive transition.
-    func loopingPage() -> some View {
-        visualEffect { content, proxy in
-            let period = max(1, 2 * proxy.size.width)
-            let x = proxy.frame(in: .scrollView(axis: .horizontal)).minX
-            return content.offset(x: -(x / period).rounded() * period)
+/// A horizontal ScrollView also consumes the Digital Crown on watchOS.
+/// Only a touch drag moves these two pages. Keep both mounted so that the
+/// native List retains its position and the player owns its volume control.
+private struct WatchTouchPager<Library: View, Player: View>: View {
+    @Binding var page: Int
+    let canNavigateBack: Bool
+    @ViewBuilder let library: Library
+    @ViewBuilder let player: Player
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var isDragging = false
+    @State private var drag = Drag.idle
+
+    private enum Drag {
+        case idle, ignored, horizontal(CGFloat)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = max(1, geometry.size.width)
+            let position = CGFloat(page) - translation / width
+            ZStack {
+                library.modifier(LoopingOffset(animatableData: -position))
+                player.modifier(LoopingOffset(animatableData: 1 - position))
+            }
+            .frame(width: width, height: geometry.size.height)
+            .clipped()
+            .contentShape(Rectangle())
+            .animation(reduceMotion || translation != 0 ? nil : .smooth(duration: 0.26), value: position)
+            .simultaneousGesture(swipe(width: width))
+            .onChange(of: isDragging) { _, active in
+                // Gestures interrupted by notifications or wrist-down do not end normally.
+                if !active { drag = .idle }
+            }
         }
+    }
+
+    private var translation: CGFloat {
+        if case .horizontal(let distance) = drag { return distance }
+        return 0
+    }
+
+    private func swipe(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 10)
+            .updating($isDragging) { _, active, _ in active = true }
+            .onChanged { value in
+                // Lock the initial axis. Let the native list and the navigation
+                // stack handle vertical movement and edge-back gestures.
+                if case .ignored = drag { return }
+                let delta = value.translation
+                if case .idle = drag {
+                    let back = canNavigateBack && value.startLocation.x < 18 && delta.width > 0
+                    guard !back && abs(delta.width) > abs(delta.height) else {
+                        drag = .ignored
+                        return
+                    }
+                }
+                drag = .horizontal(max(-width, min(width, delta.width)))
+            }
+            .onEnded { value in
+                defer { drag = .idle }
+                guard case .horizontal = drag else { return }
+                let distance = value.translation.width
+                let projected = value.predictedEndTranslation.width
+                if abs(distance) > width / 2 || (distance * projected > 0 && abs(projected) > width / 2) {
+                    page += distance < 0 ? 1 : -1
+                }
+            }
+    }
+}
+
+/// Wrap each page only when it is fully offscreen, including during the
+/// settling animation. No extra copies of the navigation stack are needed.
+private struct LoopingOffset: GeometryEffect {
+    var animatableData: CGFloat
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let distance = animatableData - 2 * (animatableData / 2).rounded()
+        return ProjectionTransform(CGAffineTransform(translationX: distance * size.width, y: 0))
     }
 }
 
