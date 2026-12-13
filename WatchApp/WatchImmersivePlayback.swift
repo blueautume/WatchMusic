@@ -69,11 +69,68 @@ struct WatchImmersivePlayback {
     }
 }
 
+enum WatchPlaybackProgress {
+    static let height: CGFloat = 4
+
+    static func fraction(elapsed: TimeInterval, duration: TimeInterval) -> Double {
+        guard elapsed.isFinite, duration.isFinite, duration > 0 else { return 0 }
+        return min(1, max(0, elapsed / duration))
+    }
+}
+
+struct WatchPlaybackLayout {
+    let compact: Bool
+    let tight: Bool
+    let artworkFrame: CGRect
+    let titleFrame: CGRect
+    let progressFrame: CGRect
+    let optionsHeight: CGFloat
+    let transportHeight: CGFloat
+    let horizontalInset: CGFloat
+    let spacing: CGFloat
+
+    init(size: CGSize, insets: WatchPageInsets?) {
+        let top = insets?.contentTop ?? 16
+        let minimumBottom = insets?.bottomControlBottom ?? 0
+        let height = max(0, size.height - top - WatchPlaybackProgress.height)
+        let profiles: [(metadata: CGFloat, options: CGFloat, transport: CGFloat, bottom: CGFloat)] =
+            size.width < 180
+            ? [(46, 40, 50, 12), (34, 34, 44, 10), (28, 30, 40, 8)]
+            : [(64, 44, 64, 14), (46, 40, 50, 12), (34, 34, 44, 10), (28, 30, 40, 8)]
+        let minimumSpacing: CGFloat = 3
+        let profile = profiles.first {
+            $0.metadata + $0.options + $0.transport + max($0.bottom, minimumBottom) + 3 * minimumSpacing <= height
+        } ?? (metadata: 28, options: 30, transport: 40, bottom: 8)
+        let metadataHeight = profile.metadata
+        optionsHeight = profile.options
+        transportHeight = profile.transport
+        compact = metadataHeight < 60 || size.width < 180
+        tight = metadataHeight <= 34
+        let artworkSize: CGFloat = tight ? metadataHeight : (compact ? 40 : 54)
+        horizontalInset = size.width < 180 ? 12 : 14
+        let bottomInset = max(minimumBottom, profile.bottom)
+        // Equal gaps separate metadata, progress, playback options and transport.
+        spacing = max(0, (height - metadataHeight - optionsHeight - transportHeight - bottomInset) / 3)
+        let leading = max(horizontalInset, insets?.metadataLeading ?? 0)
+        let trailing = max(horizontalInset, insets?.metadataTrailing ?? 0)
+        artworkFrame = CGRect(x: leading, y: top + (metadataHeight - artworkSize) / 2,
+                              width: artworkSize, height: artworkSize)
+        let titleX = artworkFrame.maxX + (compact ? 8 : 10)
+        titleFrame = CGRect(x: titleX, y: top, width: max(0, size.width - trailing - titleX), height: metadataHeight)
+        let progressLeading = max(leading, insets?.bottomControlLeading ?? 0)
+        let progressTrailing = max(trailing, insets?.bottomControlTrailing ?? 0)
+        progressFrame = CGRect(x: progressLeading, y: titleFrame.maxY + spacing,
+                               width: max(0, size.width - progressLeading - progressTrailing),
+                               height: WatchPlaybackProgress.height)
+    }
+}
+
 /// Mirror any clock clearance across the full display so neither rotation nor
-/// the controls' top inset can shift the cover and caption away from center.
+/// the controls' top inset can shift the cover, caption and progress away from center.
 struct WatchImmersiveLayout {
     let artworkFrame: CGRect
     let titleFrame: CGRect
+    let progressFrame: CGRect
 
     init(size: CGSize, clockFrame: CGRect = .null, titleHeight: CGFloat) {
         var horizontal: CGFloat = 12
@@ -86,11 +143,17 @@ struct WatchImmersiveLayout {
                 horizontal = max(horizontal, min(clock.maxX, size.width - clock.minX) + 4)
             }
         }
-        let gap: CGFloat = 8
+        let titleGap: CGFloat = 8
+        let progressGap: CGFloat = 6
+        let captionHeight = titleGap + titleHeight + progressGap + WatchPlaybackProgress.height
         let width = max(0, size.width - 2 * horizontal)
-        let side = max(0, min(width, size.height - 2 * vertical - titleHeight - gap))
-        let groupY = (size.height - side - gap - titleHeight) / 2
+        let side = max(0, min(width, size.height - 2 * vertical - captionHeight))
+        let groupY = (size.height - side - captionHeight) / 2
         artworkFrame = CGRect(x: (size.width - side) / 2, y: groupY, width: side, height: side)
-        titleFrame = CGRect(x: horizontal, y: artworkFrame.maxY + gap, width: width, height: titleHeight)
+        titleFrame = CGRect(x: horizontal, y: artworkFrame.maxY + titleGap, width: width, height: titleHeight)
+        // Keep the bar clear of both lower screen corners.
+        let barWidth = min(side, width * 0.8)
+        progressFrame = CGRect(x: (size.width - barWidth) / 2, y: titleFrame.maxY + progressGap,
+                               width: barWidth, height: WatchPlaybackProgress.height)
     }
 }

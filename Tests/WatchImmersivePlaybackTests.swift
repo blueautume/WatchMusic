@@ -25,12 +25,13 @@ struct WatchImmersivePlaybackTests {
         verifyFrontmostDeadlineAcrossWake()
         verifyUnavailablePageRestartsIdleWindow()
         verifyPreparationWhileImmersive()
+        verifyPlaybackProgress()
         verifyLayouts()
         guard failures.isEmpty else {
             failures.forEach { FileHandle.standardError.write(Data(("FAIL: " + $0 + "\n").utf8)) }
             exit(1)
         }
-        print("PASS: \(checks) Watch immersive deadline, lifecycle and clock-safe layout assertions")
+        print("PASS: \(checks) Watch immersion, progress and clock-safe layout assertions")
     }
 
     private static func verifyExactDeadlineAndOneShotEntry() {
@@ -212,6 +213,18 @@ struct WatchImmersivePlaybackTests {
         check(state.enter(for: afterPreparation, at: 17), "the current post-preparation deadline can enter")
     }
 
+    private static func verifyPlaybackProgress() {
+        let fraction = WatchPlaybackProgress.fraction
+        check(fraction(37, 100) == 0.37, "progress uses the elapsed media time")
+        check(fraction(0, 100) == 0, "a new track starts at zero")
+        check(fraction(100, 100) == 1, "completion fills the track")
+        check(fraction(101, 100) == 1 && fraction(-1, 100) == 0, "positions outside the file are clamped")
+        for invalid in [0.0, -1.0, .infinity, .nan] {
+            check(fraction(12, invalid) == 0, "an invalid duration leaves the track empty")
+            check(fraction(invalid, 120) == 0, "an invalid position leaves the track empty")
+        }
+    }
+
     private static func verifyLayouts() {
         let sizes = [CGSize(width: 162, height: 197), CGSize(width: 176, height: 215),
                      CGSize(width: 184, height: 224), CGSize(width: 198, height: 242),
@@ -223,13 +236,14 @@ struct WatchImmersivePlaybackTests {
                     let metrics = WatchSurfaceMetrics(physicalSize: physical, orientation: orientation,
                                                       hidesSystemClock: hidesClock)
                     let size = metrics.logicalSize
+                    verifyNormalLayout(metrics)
                     for captionHeight: CGFloat in [12, 14.5, 17, 20] {
                         let context = "\(Int(physical.width))×\(Int(physical.height)), \(orientation), hides clock \(hidesClock), caption \(captionHeight)"
                         let layout = WatchImmersiveLayout(size: size, clockFrame: metrics.clockFrame, titleHeight: captionHeight)
                         verifyLayout(layout, size: size, clock: metrics.clockFrame,
                                      titleHeight: captionHeight, context: context)
                         if hidesClock {
-                            let side = min(size.width - 24, size.height - 24 - captionHeight - 8)
+                            let side = min(size.width - 24, size.height - 24 - captionHeight - 8 - 6 - 4)
                             check(close(layout.artworkFrame.width, side), context + ": art fills the available safe area")
                         }
                     }
@@ -240,7 +254,8 @@ struct WatchImmersivePlaybackTests {
         let plain = WatchImmersiveLayout(size: size, titleHeight: 17)
         let offscreen = WatchImmersiveLayout(size: size, clockFrame: CGRect(x: 72, y: -46, width: 90, height: 32),
                                             titleHeight: 17)
-        check(plain.artworkFrame == offscreen.artworkFrame && plain.titleFrame == offscreen.titleFrame,
+        check(plain.artworkFrame == offscreen.artworkFrame && plain.titleFrame == offscreen.titleFrame &&
+              plain.progressFrame == offscreen.progressFrame,
               "the portrait clock above the content does not unnecessarily shrink immersive artwork")
 
         // A wide clock obstacle forces a narrow safe column: centering must
@@ -256,13 +271,36 @@ struct WatchImmersivePlaybackTests {
               "a width-limited cover and caption move inward together instead of sticking to the top margin")
     }
 
+    private static func verifyNormalLayout(_ metrics: WatchSurfaceMetrics) {
+        let context = "Controls: \(metrics.logicalSize), \(metrics.orientation), hides clock \(metrics.hidesSystemClock)"
+        let bounds = CGRect(origin: .zero, size: metrics.logicalSize)
+        let insets = metrics.playbackInsets
+        let layout = WatchPlaybackLayout(size: bounds.size, insets: insets)
+        let progress = layout.progressFrame
+        check(bounds.contains(progress) && progress.width >= 100 && progress.height == 4,
+              context + ": the progress bar remains visible and useful")
+        check(!overlaps(progress, metrics.clockFrame), context + ": the progress bar clears the clock")
+        check(progress.minY >= max(layout.artworkFrame.maxY, layout.titleFrame.maxY) + 3 - epsilon,
+              context + ": progress stays below the metadata")
+        check(layout.spacing >= 3 - epsilon, context + ": progress and controls remain separated")
+        let options = CGRect(x: progress.minX, y: progress.maxY + layout.spacing,
+                             width: progress.width, height: layout.optionsHeight)
+        check(!overlaps(options, metrics.clockFrame), context + ": the options below progress clear the clock")
+        let controlsBottom = options.maxY + layout.spacing + layout.transportHeight
+        check(controlsBottom <= bounds.height - insets.bottomControlBottom + epsilon,
+              context + ": progress never pushes transport controls into the bottom inset")
+        check(layout.transportHeight >= 44, context + ": play/pause keeps its touch target")
+    }
+
     private static func verifyLayout(_ layout: WatchImmersiveLayout, size: CGSize, clock: CGRect,
                                      titleHeight: CGFloat, context: String) {
         let cover = layout.artworkFrame
         let title = layout.titleFrame
+        let progress = layout.progressFrame
         let bounds = CGRect(origin: .zero, size: size)
         let values = [cover.minX, cover.minY, cover.width, cover.height,
-                      title.minX, title.minY, title.width, title.height]
+                      title.minX, title.minY, title.width, title.height,
+                      progress.minX, progress.minY, progress.width, progress.height]
         check(values.allSatisfy(\.isFinite), context + ": every frame coordinate is finite")
         check(cover.width > 0 && close(cover.width, cover.height), context + ": artwork is a nonempty square")
         check(bounds.contains(cover), context + ": the enlarged cover stays within the content canvas")
@@ -278,10 +316,17 @@ struct WatchImmersivePlaybackTests {
         check(title.minX >= 12 - epsilon && title.maxX <= size.width - 12 + epsilon,
               context + ": caption keeps curved-edge horizontal breathing room")
         check(title.maxY <= size.height - 12 + epsilon, context + ": the title retains bottom breathing room")
-        let group = cover.union(title)
+        check(bounds.contains(progress) && progress.width > 64 && progress.height == 4,
+              context + ": a readable progress bar remains visible")
+        check(close(progress.midX, title.midX) && close(progress.minY - title.maxY, 6),
+              context + ": the progress bar is centered just below the title")
+        check(!overlaps(progress, clock), context + ": progress avoids the clock")
+        check(progress.minX >= 24 && progress.maxX <= size.width - 24,
+              context + ": progress stays inside the curved bottom corners")
+        let group = cover.union(title).union(progress)
         check(close(group.midX, size.width / 2), context + ": the group is horizontally centered on the display")
         check(close(group.midY, size.height / 2), context + ": the group is vertically centered on the display")
-        check(close(cover.minY, size.height - title.maxY), context + ": the group has equal top and bottom margins")
+        check(close(cover.minY, size.height - progress.maxY), context + ": the group has equal top and bottom margins")
         check(cover.minY >= 12 - epsilon, context + ": centering preserves at least twelve points above the cover")
     }
 

@@ -57,7 +57,7 @@ struct WatchLocalNowPlayingView: View {
         ZStack {
             if player.currentURL != nil {
                 WatchPlaybackPageContent(
-                    acceptsPrimaryGesture: acceptsInput,
+                    acceptsInput: acceptsInput,
                     isPlaying: isPlaying,
                     isImmersive: immersion.isImmersive,
                     showControls: registerInteraction,
@@ -247,7 +247,7 @@ struct WatchLocalNowPlayingView: View {
 private struct WatchPlaybackPageContent: View {
     @EnvironmentObject private var player: WatchPlayer
     @Environment(\.watchContentViewport) private var viewport
-    let acceptsPrimaryGesture: Bool
+    let acceptsInput: Bool
     let isPlaying: Bool
     let isImmersive: Bool
     let showControls: () -> Void
@@ -293,28 +293,18 @@ private struct WatchPlaybackPageContent: View {
     var body: some View {
         GeometryReader { geometry in
             let pageInsets = viewport?.metrics.playbackInsets
-            let top = pageInsets?.contentTop ?? 16
-            let controlSize = CGSize(width: geometry.size.width, height: max(0, geometry.size.height - top))
-            let layout = WatchPlaybackLayout(size: controlSize,
-                minimumBottom: pageInsets?.bottomControlBottom ?? 0)
-            let leading = max(layout.horizontalInset, pageInsets?.metadataLeading ?? 0)
-            let trailing = max(layout.horizontalInset, pageInsets?.metadataTrailing ?? 0)
-            let normalArtwork = CGRect(x: leading, y: top + (layout.metadataHeight - layout.artworkSize) / 2,
-                                       width: layout.artworkSize, height: layout.artworkSize)
-            let titleX = normalArtwork.maxX + (layout.compact ? 8 : 10)
-            let normalTitle = CGRect(x: titleX, y: top, width: max(0, geometry.size.width - trailing - titleX),
-                                     height: layout.metadataHeight)
+            let layout = WatchPlaybackLayout(size: geometry.size, insets: pageInsets)
             ZStack(alignment: .topLeading) {
                 VStack(spacing: layout.spacing) {
-                    Color.clear.frame(height: layout.metadataHeight).allowsHitTesting(false).accessibilityHidden(true)
                     playbackOptions(height: layout.optionsHeight)
+                        .padding(.leading, layout.progressFrame.minX - layout.horizontalInset)
+                        .padding(.trailing, geometry.size.width - layout.progressFrame.maxX - layout.horizontalInset)
                     mainControls(height: layout.transportHeight)
                         .padding(.leading, max(0, (pageInsets?.bottomControlLeading ?? 0) - layout.horizontalInset))
                         .padding(.trailing, max(0, (pageInsets?.bottomControlTrailing ?? 0) - layout.horizontalInset))
                 }
-                .padding(.top, top)
+                .padding(.top, layout.progressFrame.maxY + layout.spacing)
                 .padding(.horizontal, layout.horizontalInset)
-                .padding(.bottom, layout.bottomInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .opacity(isImmersive ? 0 : 1)
                 .scaleEffect(isImmersive ? 0.94 : 1, anchor: .bottom)
@@ -322,12 +312,13 @@ private struct WatchPlaybackPageContent: View {
                 .accessibilityHidden(isImmersive)
 
                 WatchArtworkCaptionLayout(size: geometry.size,
-                    normalArtwork: normalArtwork, normalTitle: normalTitle,
+                    normal: layout,
                     isImmersive: isImmersive,
                     clockFrame: viewport?.metrics.clockFrame ?? .null) {
                     artworkControl(compact: layout.compact)
                     metadata(layout: layout)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    WatchPlaybackProgressBar(isActive: acceptsInput, isImmersive: isImmersive)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
@@ -348,7 +339,7 @@ private struct WatchPlaybackPageContent: View {
         .accessibilityIdentifier("immersive-artwork")
         .accessibilityAction(named: L10n.text("播放控制"), showControls)
         if #available(watchOS 11.0, *) {
-            control.handGestureShortcut(.primaryAction, isEnabled: isImmersive && acceptsPrimaryGesture)
+            control.handGestureShortcut(.primaryAction, isEnabled: isImmersive && acceptsInput)
         } else { control }
     }
 
@@ -443,7 +434,7 @@ private struct WatchPlaybackPageContent: View {
             .accessibilityLabel(L10n.text("下一首"))
         if #available(watchOS 11.0, *) {
             control.handGestureShortcut(.primaryAction,
-                isEnabled: !isImmersive && acceptsPrimaryGesture)
+                isEnabled: !isImmersive && acceptsInput)
         } else { control }
     }
 
@@ -454,11 +445,48 @@ private struct WatchPlaybackPageContent: View {
 
 }
 
-/// Measure the single-line caption before centering the pair on the display.
+/// Only the small progress view samples the audio clock. A paused timeline
+/// still reflects position changes published by the player (e.g. seeking).
+private struct WatchPlaybackProgressBar: View {
+    @EnvironmentObject private var player: WatchPlayer
+    @Environment(\.isLuminanceReduced) private var reducedLuminance
+    let isActive: Bool
+    let isImmersive: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.5,
+                                paused: !isActive || !player.isPlaying || reducedLuminance)) { _ in
+            let progress = WatchPlaybackProgress.fraction(elapsed: player.elapsed, duration: player.duration)
+            ProgressView(value: progress)
+                .progressViewStyle(ThinPlaybackProgressStyle(isImmersive: isImmersive))
+                .accessibilityLabel(L10n.text("播放进度"))
+                .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// The system linear style has an intrinsic height larger than the gap on
+/// compact watches. Keep both ends rounded at the actual progress height.
+private struct ThinPlaybackProgressStyle: ProgressViewStyle {
+    let isImmersive: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.25))
+                Capsule().fill(isImmersive ? Color.white.opacity(0.9) : AppPalette.accent)
+                    .frame(width: geometry.size.width * CGFloat(configuration.fractionCompleted ?? 0))
+            }
+        }
+        .frame(height: WatchPlaybackProgress.height)
+    }
+}
+
+/// Measure the single-line caption before centering the complete group.
 private struct WatchArtworkCaptionLayout: Layout {
     let size: CGSize
-    let normalArtwork: CGRect
-    let normalTitle: CGRect
+    let normal: WatchPlaybackLayout
     let isImmersive: Bool
     let clockFrame: CGRect
 
@@ -470,9 +498,9 @@ private struct WatchArtworkCaptionLayout: Layout {
             let column = WatchImmersiveLayout(size: size, clockFrame: clockFrame, titleHeight: 0)
             let titleSize = subviews[1].sizeThatFits(ProposedViewSize(width: column.titleFrame.width, height: nil))
             let layout = WatchImmersiveLayout(size: size, clockFrame: clockFrame, titleHeight: titleSize.height)
-            frames = [layout.artworkFrame, layout.titleFrame]
+            frames = [layout.artworkFrame, layout.titleFrame, layout.progressFrame]
         } else {
-            frames = [normalArtwork, normalTitle]
+            frames = [normal.artworkFrame, normal.titleFrame, normal.progressFrame]
         }
         for (index, frame) in frames.enumerated() {
             subviews[index].place(at: CGPoint(x: bounds.minX + frame.midX, y: bounds.minY + frame.midY),
@@ -551,37 +579,6 @@ private struct WatchVolumeFeedbackOverlay: View {
 private enum PlaybackDialog: Equatable {
     case speed, sleep
     var title: String { self == .speed ? L10n.text("播放速度") : L10n.text("睡眠定时") }
-}
-
-private struct WatchPlaybackLayout {
-    let compact: Bool
-    let tight: Bool
-    let metadataHeight: CGFloat
-    let optionsHeight: CGFloat
-    let transportHeight: CGFloat
-    let artworkSize: CGFloat
-    let horizontalInset: CGFloat
-    let bottomInset: CGFloat
-    let spacing: CGFloat
-
-    init(size: CGSize, minimumBottom: CGFloat = 0) {
-        let profiles: [(metadata: CGFloat, options: CGFloat, transport: CGFloat, bottom: CGFloat)] =
-            size.width < 180
-            ? [(46, 40, 50, 12), (34, 34, 44, 10), (28, 30, 40, 8)]
-            : [(64, 44, 64, 14), (46, 40, 50, 12), (34, 34, 44, 10), (28, 30, 40, 8)]
-        let profile = profiles.first {
-            $0.metadata + $0.options + $0.transport + max($0.bottom, minimumBottom) <= size.height
-        } ?? (metadata: 28, options: 30, transport: 40, bottom: 8)
-        metadataHeight = profile.metadata
-        optionsHeight = profile.options
-        transportHeight = profile.transport
-        compact = metadataHeight < 60 || size.width < 180
-        tight = metadataHeight <= 34
-        artworkSize = tight ? metadataHeight : (compact ? 40 : 54)
-        horizontalInset = size.width < 180 ? 12 : 14
-        bottomInset = max(minimumBottom, profile.bottom)
-        spacing = max(0, (size.height - metadataHeight - optionsHeight - transportHeight - bottomInset) / 2)
-    }
 }
 
 /// The Crown changes system local output volume, without volume polling or

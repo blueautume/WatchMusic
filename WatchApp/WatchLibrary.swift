@@ -157,15 +157,6 @@ final class WatchLibrary: NSObject, ObservableObject, WCSessionDelegate {
         }
     }
 
-    func createFolder(_ input: String, completion: @escaping (Bool) -> Void = { _ in }) {
-        guard let name = safeComponent(input), name.utf8.count <= 180 else { fail("请输入有效且较短的目录名称。", completion: completion); return }
-        mutate(completion: completion) {
-            let destination = self.rootURL.appendingPathComponent(name, isDirectory: true)
-            guard !self.fileManager.fileExists(atPath: destination.path) else { throw self.libraryError("该目录已存在") }
-            try self.fileManager.createDirectory(at: destination, withIntermediateDirectories: false)
-        }
-    }
-
     func renameFolder(_ oldName: String, to input: String, completion: @escaping (Bool) -> Void = { _ in }) {
         guard let oldName = safeComponent(oldName), let name = safeComponent(input), name.utf8.count <= 180 else { fail("目录名称无效。", completion: completion); return }
         if oldName == name { completion(true); return }

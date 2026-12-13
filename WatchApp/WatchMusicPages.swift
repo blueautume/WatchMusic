@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 private enum WatchMusicPage: Hashable {
@@ -6,7 +7,7 @@ private enum WatchMusicPage: Hashable {
 
 private enum WatchLibraryRoute: Hashable {
     case tracks(folder: String?)
-    case newFolder, info
+    case info
     case manageTrack(URL), renameTrack(URL), moveTrack(URL)
     case manageFolder(String), renameFolder(String)
 }
@@ -94,13 +95,6 @@ struct WatchMusicPages: View {
                                manageTrack: { path.append(.manageTrack($0)) })
         case .info:
             WatchLibraryInfoView()
-        case .newFolder:
-            WatchNameEntry(initial: "", prompt: L10n.text("目录名称")) { name, done in
-                library.createFolder(name) { success in
-                    done()
-                    if success { close(.newFolder) }
-                }
-            }
         case .manageTrack(let track):
             WatchTrackActionsView(track: track) {
                 library.deleteTrack(track) { success in
@@ -139,7 +133,7 @@ struct WatchMusicPages: View {
     }
 
     // A completed edit can invalidate more than one destination. Keep the
-    // original search/scroll state of the nearest surviving list.
+    // scroll position of the nearest surviving list.
     private func close(_ route: WatchLibraryRoute) {
         guard let index = path.firstIndex(of: route) else { return }
         path.removeSubrange(index...)
@@ -176,8 +170,6 @@ struct WatchMusicPages: View {
             path = [.tracks(folder: nil)]
         } else if arguments.contains("-preview-watch-info") {
             path = [.info]
-        } else if arguments.contains("-preview-watch-new-folder") {
-            path = [.newFolder]
         } else if arguments.contains("-preview-watch-folder-actions") || arguments.contains("-preview-watch-rename-folder") {
             let folder = "Evening Run Playlist"
             path = [.tracks(folder: folder), .manageFolder(folder)]
@@ -194,45 +186,59 @@ private struct FolderListView: View {
 
     var body: some View {
         List {
-            if player.currentURL != nil {
-                Button(action: showPlayer) {
-                    HStack(spacing: 8) {
-                        MusicArtwork(title: player.title, data: player.artworkData)
-                            .frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 8))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(player.isPlaying ? L10n.text("正在聆听") : L10n.text("继续聆听"))
-                                .font(.caption2).foregroundStyle(.secondary)
-                            Text(player.title).lineLimit(1)
+            Section {
+                if player.currentURL != nil {
+                    Button(action: showPlayer) {
+                        HStack(spacing: 8) {
+                            MusicArtwork(title: player.title, data: player.artworkData)
+                                .frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 8))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(player.isPlaying ? L10n.text("正在播放") : L10n.text("继续聆听"))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                                Text(player.title).lineLimit(1).truncationMode(.tail)
+                            }
                         }
                     }
                 }
-            }
-            NavigationLink(value: WatchLibraryRoute.tracks(folder: nil)) {
-                WatchListLabel(L10n.text("全部歌曲"), symbol: "music.note.list", color: .pink, count: library.trackCount)
-            }
-            if library.isReceiving && library.lanReception == nil {
-                HStack { ProgressView().controlSize(.mini); Text(L10n.text("正在保存歌曲…")).font(.caption2) }
-            }
-            if library.folders.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L10n.text("暂无歌曲"))
-                    Text(L10n.text("从 iPhone 添加歌曲")).font(.caption2).foregroundStyle(.secondary)
+                NavigationLink(value: WatchLibraryRoute.tracks(folder: nil)) {
+                    WatchListLabel(L10n.text("全部歌曲"), symbol: "music.note.list", color: .pink, count: library.trackCount)
                 }
+                if library.isReceiving && library.lanReception == nil {
+                    HStack { ProgressView().controlSize(.mini); Text(L10n.text("正在保存歌曲…")).font(.caption2) }
+                }
+            } header: {
+                HStack(spacing: 5) {
+                    Image(systemName: "waveform").foregroundStyle(AppPalette.accent).accessibilityHidden(true)
+                    Text(verbatim: "WatchMusic").tracking(-0.3)
+                }
+                .font(.system(.headline, design: .rounded, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.8))
+                .textCase(nil)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
             }
-            Section(L10n.text("音乐目录")) {
+
+            Section {
+                if library.folders.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L10n.text("暂无歌曲"))
+                        Text(L10n.text("从 iPhone 同步目录和歌曲")).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
                 ForEach(library.folders) { folder in
                     NavigationLink(value: WatchLibraryRoute.tracks(folder: folder.name)) {
                         WatchListLabel(folder.name, symbol: "folder.fill", color: .blue, count: folder.tracks.count)
                     }
                 }
-                NavigationLink(value: WatchLibraryRoute.newFolder) {
-                    WatchListLabel(L10n.text("新建目录"), symbol: "plus", color: .green)
+            }
+
+            Section {
+                NavigationLink(value: WatchLibraryRoute.info) {
+                    WatchListLabel(L10n.text("存储与连接"), symbol: "internaldrive.fill", color: .gray)
                 }
             }
-            NavigationLink(value: WatchLibraryRoute.info) {
-                WatchListLabel(L10n.text("存储与连接"), symbol: "internaldrive.fill", color: .gray)
-            }
         }
+        .listSectionSpacing(10)
         .onAppear { library.refresh() }
     }
 }
@@ -243,20 +249,15 @@ private struct WatchTrackListView: View {
     let folderName: String?
     let showPlayer: () -> Void
     let manageTrack: (URL) -> Void
-    @State private var search = ""
 
     private var tracks: [URL] {
-        let items: [URL]
-        if let folderName { items = library.folders.first { $0.name == folderName }?.tracks ?? [] }
-        else { items = library.allTracks }
-        guard !search.isEmpty else { return items }
-        return items.filter { $0.deletingPathExtension().lastPathComponent.localizedCaseInsensitiveContains(search) }
+        guard let folderName else { return library.allTracks }
+        return library.folders.first { $0.name == folderName }?.tracks ?? []
     }
 
     var body: some View {
         let items = tracks
         List {
-            TextField(L10n.text("搜索歌曲"), text: $search)
             if let first = items.first {
                 Button {
                     player.play(first, in: items)
@@ -267,35 +268,25 @@ private struct WatchTrackListView: View {
             }
             ForEach(items, id: \.self) { track in
                 let name = track.deletingPathExtension().lastPathComponent
-                HStack(spacing: 0) {
-                    Button {
-                        player.play(track, in: items)
-                        showPlayer()
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(name).lineLimit(2)
-                            HStack(spacing: 4) {
-                                if player.currentURL == track {
-                                    Image(systemName: "waveform").foregroundStyle(AppPalette.accent)
-                                }
-                                Text(AudioFileFormat.format(for: track)?.displayName ?? L10n.text("音频"))
-                            }
-                            .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                let isCurrent = player.currentURL == track
+                Button {
+                    player.play(track, in: items)
+                    showPlayer()
+                } label: {
+                    Text(name)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.9)
+                        .truncationMode(.tail)
+                        .foregroundStyle(isCurrent ? AppPalette.accent : .primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
-                    }
-                    Button { manageTrack(track) } label: {
-                        Image(systemName: "ellipsis.circle").foregroundStyle(.secondary)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(L10n.format("管理 %@", name))
                 }
-                .buttonStyle(.plain)
+                .highPriorityGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in manageTrack(track) })
+                .accessibilityValue(isCurrent ? L10n.text("当前歌曲") : "")
+                .accessibilityAction(named: L10n.format("管理 %@", name)) { manageTrack(track) }
             }
             if items.isEmpty {
-                Text(search.isEmpty ? L10n.text("此处还没有歌曲") : L10n.text("没有匹配的歌曲"))
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(L10n.text("此处还没有歌曲")).font(.caption).foregroundStyle(.secondary)
             }
             if let folderName {
                 NavigationLink(value: WatchLibraryRoute.manageFolder(folderName)) {
@@ -309,14 +300,29 @@ private struct WatchTrackListView: View {
 private struct WatchTrackActionsView: View {
     let track: URL
     let delete: () -> Void
+    @State private var duration: Duration?
     @State private var deleting = false
 
     var body: some View {
         List {
             VStack(alignment: .leading, spacing: 3) {
-                Text(track.deletingPathExtension().lastPathComponent).lineLimit(3)
-                Text("\(AudioFileFormat.format(for: track)?.displayName ?? L10n.text("音频")) · \(track.deletingLastPathComponent().lastPathComponent)")
+                Text(track.deletingPathExtension().lastPathComponent)
+                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                Text(track.deletingLastPathComponent().lastPathComponent)
                     .font(.caption2).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text(AudioFileFormat.format(for: track)?.displayName ?? L10n.text("音频"))
+                    if let duration {
+                        Text(duration.formatted(.time(pattern: .minuteSecond))).monospacedDigit()
+                    }
+                }
+                .font(.caption2).foregroundStyle(.secondary)
+            }
+            .task(id: track) {
+                // Read duration only for the song whose details were opened.
+                guard let seconds = try? await AVURLAsset(url: track).load(.duration).seconds,
+                      seconds.isFinite, seconds > 0, !Task.isCancelled else { return }
+                duration = .seconds(seconds)
             }
             NavigationLink(value: WatchLibraryRoute.renameTrack(track)) {
                 WatchListLabel(L10n.text("重命名"), symbol: "pencil", color: .orange)
@@ -349,7 +355,7 @@ private struct WatchMoveTrackView: View {
                 }
             }
             if folders.isEmpty {
-                Text(L10n.text("请先在音乐库中新建另一个目录。")).font(.caption).foregroundStyle(.secondary)
+                Text(L10n.text("请先从 iPhone 同步另一个目录。")).font(.caption).foregroundStyle(.secondary)
             }
         }
     }

@@ -30,7 +30,7 @@
 "不支持的歌曲文件或目录名称" = "This audio file or folder name isn’t supported.";
 "仅支持 MP3 或 FLAC 音频" = "Only MP3 and FLAC audio files are supported.";
 "仅支持音频文件" = "Only audio files are supported.";
-"从 iPhone 添加歌曲" = "Add music from your iPhone";
+"从 iPhone 同步目录和歌曲" = "Sync folders and songs from your iPhone";
 "从手表删除歌曲？" = "Delete from Watch?";
 "传输" = "Transfers";
 "传输中" = "Transferring";
@@ -165,7 +165,6 @@
 "接收的歌曲大小不符，请重新发送。" = "The received file size doesn’t match. Send the song again.";
 "接收进度" = "Transfer progress";
 "提示" = "Notice";
-"搜索歌曲" = "Search Songs";
 "搜索此目录" = "Search This Folder";
 "搜索目录" = "Search Folders";
 "撤回协议同意？" = "Withdraw Consent?";
@@ -263,12 +262,10 @@
 "正在检查 %lld 首" = "Checking songs: %lld";
 "正在确认传输结果" = "Checking transfer result";
 "正在确认操作…" = "Confirming…";
-"正在聆听" = "Now Playing";
 "正在连接 Apple Watch…" = "Connecting to Apple Watch…";
 "正常速度" = "Normal Speed";
 "此处还没有歌曲" = "No songs here yet";
 "此设备不支持 Apple Watch 连接" = "This device does not support Apple Watch connectivity.";
-"没有匹配的歌曲" = "No matching songs";
 "没有广告，也不进行跨应用追踪。" = "No ads or tracking across apps.";
 "没有找到歌曲" = "No Songs Found";
 "没有找到目录" = "No Folders Found";
@@ -331,13 +328,12 @@
 "请先在 Apple Watch 上安装“随身音乐”。" = "Install WatchMusic on your Apple Watch first.";
 "请先在 iPhone 上配对 Apple Watch。" = "Pair an Apple Watch with your iPhone first.";
 "请先在手表上打开 App，再开始局域网传输。" = "Open the app on your Watch before starting the transfer.";
-"请先在音乐库中新建另一个目录。" = "Create another folder in your library first.";
+"请先从 iPhone 同步另一个目录。" = "Sync another folder from your iPhone first.";
 "请先连接手机同步接收结果后重试。" = "Connect your iPhone to sync transfer results, then try again.";
 "请在手表上安装 App" = "Install the app on your Watch.";
 "请在手表控制中心连接 AirPods 或蓝牙耳机。" = "Connect AirPods or Bluetooth headphones in Watch Control Center.";
 "请更新手表 App 后再试。" = "Update WatchMusic on your Watch and try again.";
 "请让 iPhone 连接 Wi-Fi 后再试。" = "Connect your iPhone to Wi-Fi and try again.";
-"请输入有效且较短的目录名称。" = "Enter a valid, shorter folder name.";
 "请连接 AirPods 或蓝牙耳机" = "Connect AirPods or Bluetooth headphones";
 "请选择需要发送的歌曲。" = "Choose the songs to send.";
 "请重新打开应用后重试。" = "Reopen the app and try again.";
@@ -372,7 +368,6 @@
 "音乐库" = "Library";
 "音乐提示" = "Music";
 "音乐由你选择" = "You choose the music";
-"音乐目录" = "Folders";
 "音量" = "Volume";
 "音频" = "Audio";
 "音频文件为空或不可读取" = "The audio file is empty or unreadable.";
