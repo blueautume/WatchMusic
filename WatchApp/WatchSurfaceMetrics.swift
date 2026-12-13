@@ -41,41 +41,25 @@ struct WatchSurfaceMetrics {
         CGPoint(x: bounds.midX, y: bounds.midY)
     }
 
-    func pageInsets(hasAction: Bool) -> WatchPageInsets {
-        let clock = clockFrame
-        let buttonX: CGFloat = orientation == .landscapeRight && !clock.isNull
-            ? logicalSize.width - 58 : 14
-        let button = hasAction ? CGRect(x: buttonX, y: 6, width: 44, height: 44) : .null
-        var contentTop: CGFloat = 16
-        if orientation == .portrait, !clock.isNull {
-            contentTop = max(contentTop, clock.maxY + 4)
-        }
-        if hasAction { contentTop = max(contentTop, button.maxY + 2) }
-
-        return WatchPageInsets(size: logicalSize, contentTop: contentTop,
-                               clockFrame: clock, backFrame: button)
+    var playbackInsets: WatchPageInsets {
+        let top = orientation == .portrait && !clockFrame.isNull ? clockFrame.maxY + 4 : 16
+        return WatchPageInsets(size: logicalSize, contentTop: top, clockFrame: clockFrame)
     }
 }
 
-/// Insets constrain text and hit targets only. Backgrounds and scrolling rows
-/// can still paint through the curved display edges and behind the close control.
+/// Clock clearance for full-screen playback controls. Native lists and
+/// navigation manage their own safe areas.
 struct WatchPageInsets {
     let contentTop: CGFloat
     let bodyClockFrame: CGRect
-    let backFrame: CGRect
     let metadataLeading: CGFloat
     let metadataTrailing: CGFloat
     let bottomControlLeading: CGFloat
     let bottomControlTrailing: CGFloat
     let bottomControlBottom: CGFloat
-    let scrollTop: CGFloat
-    let scrollBottom: CGFloat
-    let rowLeading: CGFloat
-    let rowTrailing: CGFloat
 
-    init(size: CGSize, contentTop: CGFloat, clockFrame: CGRect, backFrame: CGRect) {
+    init(size: CGSize, contentTop: CGFloat, clockFrame: CGRect) {
         self.contentTop = contentTop
-        self.backFrame = backFrame
         bodyClockFrame = clockFrame.offsetBy(dx: 0, dy: -contentTop)
         let height = max(0, size.height - contentTop)
         let metadataBand = CGRect(x: 0, y: 0, width: size.width, height: min(70, height))
@@ -94,9 +78,5 @@ struct WatchPageInsets {
         (bottomControlLeading, bottomControlTrailing) = sides(
             avoiding: isBottomClock ? [] : [bodyClockFrame], in: bottomBand)
         bottomControlBottom = isBottomClock ? bodyClockFrame.height + 8 : 12
-        scrollTop = 2
-        scrollBottom = isBottomClock ? bodyClockFrame.height + 12 : 14
-        let listBand = CGRect(x: 0, y: 0, width: size.width, height: height)
-        (rowLeading, rowTrailing) = sides(avoiding: isBottomClock ? [] : [bodyClockFrame], in: listBand)
     }
 }

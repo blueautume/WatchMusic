@@ -24,7 +24,7 @@ def main():
     parser.add_argument("app", type=Path, help="Debug Watch .app with crown diagnostics")
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--dialog", action="store_true", help="verify a presented speed dialog prevents volume focus")
-    scenario.add_argument("--cycle", action="store_true", help="exercise actual dialog presentation, closure and page teardown")
+    scenario.add_argument("--cycle", action="store_true", help="exercise actual dialog presentation, closure and return to the library tab")
     scenario.add_argument("--volume-feedback", action="store_true", help="verify HUD rendering and auto-hide using volume event fixtures")
     parser.add_argument("--trace-output", type=Path)
     parser.add_argument("--screenshot-output", type=Path, help="volume-feedback fixture: save visible and dismissed HUD screenshots")
@@ -76,8 +76,12 @@ def main():
             events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
             names = [event["event"] for event in events]
             complete = "page-appeared" in names and "made" in names and "updated" in names
-            cycle_complete = not arguments.cycle or ("dismantled" in names and "page-disappeared" in names
-                                                      and "focus-resigned" in names[names.index("dismantled") + 1:])
+            # Native tabs can cache the underlying WatchKit object. Focus must
+            # be released after leaving the player even if it stays mounted.
+            cycle_complete = not arguments.cycle or (
+                "cycle-page-dismiss" in names and "page-disappeared" in names
+                and "focus-resigned" in names[names.index("cycle-page-dismiss") + 1:]
+            )
             volume_complete = not arguments.volume_feedback or names.count("volume-feedback-hidden") >= 2
             if arguments.volume_feedback and arguments.screenshot_output and not captured_volume and "volume-feedback-shown" in names:
                 arguments.screenshot_output.mkdir(parents=True, exist_ok=True)
@@ -110,8 +114,8 @@ def main():
             for event in expected:
                 assert event in names[cursor:], f"missing/out-of-order {event}: {names}"
                 cursor = names.index(event, cursor) + 1
-            assert "page-disappeared" in names[cursor:] and "dismantled" in names[cursor:], names
-            assert "focus-resigned" in names[names.index("dismantled") + 1:], names
+            assert "page-disappeared" in names[cursor:], names
+            assert "focus-resigned" in names[cursor:], names
             assert "focus-requested" not in names[cursor:], names
         if arguments.volume_feedback:
             assert names.count("volume-feedback-shown") == 2 and names.count("volume-feedback-hidden") == 2, names
@@ -126,7 +130,7 @@ def main():
                 simctl("io", arguments.device, "screenshot", str(arguments.screenshot_output / "volume-dismissed.png"))
         print("PASS: native Watch volume bridge mounted; " +
               ("volume feedback shown, updated, dismissed and reopened (fixture events)" if arguments.volume_feedback else
-               "dialog release/refocus and native teardown" if arguments.cycle else
+               "dialog release/refocus and library tab focus release" if arguments.cycle else
                "dialog retains Crown input" if arguments.dialog else "native Crown focus requested") +
               f" ({len(events)} actual lifecycle events)")
     finally:

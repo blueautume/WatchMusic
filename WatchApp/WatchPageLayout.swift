@@ -1,58 +1,54 @@
 import SwiftUI
 
 extension View {
-    func watchPage(action: (() -> Void)? = nil, symbol: String = "xmark") -> some View {
-        watchPage(action: action, symbol: symbol) { AppPalette.background }
+    /// Leave navigation and the Back control to watchOS. Hide only the title
+    /// and material above the list, consistently at every stack depth.
+    func watchListPage() -> some View {
+        self
+            .navigationTitle("")
+            .toolbarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .watchListStyle()
     }
 
-    func watchPage<Background: View>(action: (() -> Void)? = nil, symbol: String = "xmark",
-                                     @ViewBuilder background: () -> Background) -> some View {
-        modifier(WatchPageLayout(action: action, symbol: symbol, pageBackground: background()))
+    @ViewBuilder func watchListStyle() -> some View {
+        if #available(watchOS 26, *) {
+            self.listStyle(.automatic).scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            self.listStyle(.automatic)
+        }
     }
 }
 
-private struct WatchPageLayout<Background: View>: ViewModifier {
-    @Environment(\.watchContentViewport) private var viewport
-    let action: (() -> Void)?
+/// The system List owns the backgrounds, spacing, press and scroll effects.
+struct WatchListLabel: View {
+    let title: String
     let symbol: String
-    let pageBackground: Background
+    let color: Color
+    let count: Int?
 
-    func body(content: Content) -> some View {
-        GeometryReader { geometry in
-            let metrics = viewport?.metrics ?? WatchSurfaceMetrics(physicalSize: geometry.size, orientation: .portrait)
-            let insets = metrics.pageInsets(hasAction: action != nil)
-            content
-                .environment(\.watchPageInsets, insets)
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .scrollClipDisabled()
-                .contentMargins(.top, insets.scrollTop, for: .scrollContent)
-                .contentMargins(.bottom, insets.scrollBottom, for: .scrollContent)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.top, insets.contentTop)
-                .frame(width: geometry.size.width, height: geometry.size.height)
-                .background { pageBackground }
-                .overlay(alignment: .topLeading) {
-                    if let action {
-                        navigationButton(action: action)
-                            .offset(x: insets.backFrame.minX, y: insets.backFrame.minY)
-                    }
-                }
-        }
-        .ignoresSafeArea(.container, edges: .all)
-        .navigationTitle("")
-        .navigationBarBackButtonHidden()
-        .toolbar(.hidden, for: .navigationBar)
+    init(_ title: String, symbol: String, color: Color, count: Int? = nil) {
+        self.title = title
+        self.symbol = symbol
+        self.color = color
+        self.count = count
     }
 
-    private func navigationButton(action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
-                .frame(width: 32, height: 32)
-                .background(AppPalette.surface, in: Circle())
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 24, height: 24)
+                .foregroundStyle(.white)
+                .background(color, in: Circle())
+                .accessibilityHidden(true)
+            Text(title).lineLimit(2)
+            if let count {
+                Spacer(minLength: 0)
+                Text(String(count)).foregroundStyle(.secondary).lineLimit(1)
+                    .minimumScaleFactor(0.75).layoutPriority(1)
+                    .accessibilityLabel(L10n.format("%@ 首", String(count)))
+            }
         }
-        .buttonStyle(.plain).foregroundStyle(AppPalette.textPrimary)
-        .accessibilityLabel(symbol == "chevron.left" ? L10n.text("返回") : L10n.text("关闭"))
     }
 }

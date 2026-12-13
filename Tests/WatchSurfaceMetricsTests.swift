@@ -20,17 +20,15 @@ struct WatchSurfaceMetricsTests {
                                                       hidesSystemClock: hidesClock)
                     verifyFullCanvas(metrics, context: context)
                     verifyClockMapping(metrics, context: context)
-                    for hasAction in [false, true] {
-                        verifyPageInsets(metrics, hasAction: hasAction, context: context + ", action \(hasAction)")
-                    }
+                    verifyPageInsets(metrics, context: context)
                 }
             }
         }
         guard failures.isEmpty else {
             failures.forEach { FileHandle.standardError.write(Data(("FAIL: " + $0 + "\n").utf8)) }
-            fatalError("\(failures.count) of \(checks) full-canvas/clock/navigation assertions failed")
+            fatalError("\(failures.count) of \(checks) full-canvas/clock/playback assertions failed")
         }
-        print("PASS: \(checks) full-canvas, clock-clearance and local-navigation assertions")
+        print("PASS: \(checks) full-canvas, clock-clearance and playback layout assertions")
     }
 
     private static func verifyFullCanvas(_ metrics: WatchSurfaceMetrics, context: String) {
@@ -93,30 +91,21 @@ struct WatchSurfaceMetricsTests {
         }
     }
 
-    private static func verifyPageInsets(_ metrics: WatchSurfaceMetrics, hasAction: Bool, context: String) {
+    private static func verifyPageInsets(_ metrics: WatchSurfaceMetrics, context: String) {
         let size = metrics.logicalSize
-        let insets = metrics.pageInsets(hasAction: hasAction)
+        let insets = metrics.playbackInsets
         let bodyHeight = size.height - insets.contentTop
         let amounts = [insets.contentTop, insets.metadataLeading, insets.metadataTrailing,
-                       insets.bottomControlLeading, insets.bottomControlTrailing, insets.bottomControlBottom,
-                       insets.scrollTop, insets.scrollBottom, insets.rowLeading, insets.rowTrailing]
+                       insets.bottomControlLeading, insets.bottomControlTrailing, insets.bottomControlBottom]
         check(amounts.allSatisfy { $0.isFinite && $0 >= 0 }, context + ": every content inset is finite and nonnegative")
         check(bodyHeight > 100, context + ": small watches retain a useful local body below the header")
         check(size.width - insets.metadataLeading - insets.metadataTrailing >= 72,
-              context + ": clock and Back leave useful metadata width even on the smallest watch")
-        check(size.width - insets.rowLeading - insets.rowTrailing >= 100,
-              context + ": curved-edge row padding does not collapse a small watch list")
+              context + ": clock leaves useful metadata width even on the smallest watch")
         check(size.width - insets.bottomControlLeading - insets.bottomControlTrailing >= 132,
               context + ": bottom insets retain at least three standard 44-point control widths")
-        check(insets.scrollTop + insets.scrollBottom < bodyHeight / 2,
-              context + ": scroll padding does not replace most of the viewport with an empty band")
         if metrics.hidesSystemClock {
             check(insets.bodyClockFrame.isNull, context + ": hiding the clock removes the body obstacle")
-            check(insets.rowLeading == 12 && insets.rowTrailing == 12,
-                  context + ": rows keep standard curved-edge padding")
-            if !hasAction {
-                check(insets.contentTop == 16, context + ": buttonless pages use only curved-edge top padding")
-            }
+            check(insets.contentTop == 16, context + ": playback uses only curved-edge top padding")
         } else {
             check(close(insets.bodyClockFrame.offsetBy(dx: 0, dy: insets.contentTop), metrics.clockFrame),
                   context + ": the clock obstacle moves into body-local coordinates without resizing the page")
@@ -128,16 +117,6 @@ struct WatchSurfaceMetricsTests {
                               width: size.width - insets.metadataLeading - insets.metadataTrailing,
                               height: min(64, bodyHeight))
         check(!overlaps(metadata, insets.bodyClockFrame), context + ": metadata avoids the clock")
-        if hasAction {
-            check(CGRect(origin: .zero, size: size).contains(insets.backFrame),
-                  context + ": the complete Back target remains on screen")
-            check(insets.backFrame.width >= 44 && insets.backFrame.height >= 44,
-                  context + ": reclaiming canvas space does not shrink the navigation touch target")
-            check(!overlaps(insets.backFrame, metrics.clockFrame), context + ": Back and the physical clock remain separate")
-            check(insets.backFrame.maxY < insets.contentTop, context + ": Back remains above the body touch targets")
-        } else {
-            check(insets.backFrame.isNull, context + ": a root page does not reserve an invisible Back target")
-        }
 
         // A normal 44-point transport row must fit above/beside the clock. This
         // checks a functional target rather than copying playback view profiles.

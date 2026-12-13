@@ -1,7 +1,8 @@
 import SwiftUI
 import WatchKit
 
-/// The full playback canvas handles swipe-back in both playback modes.
+/// TabView can keep an adjacent page mounted. Only the selected playback
+/// page may request Crown focus, handle Double Tap, or start the idle timer.
 struct WatchLocalNowPlayingView: View {
     @EnvironmentObject private var player: WatchPlayer
     @Environment(\.scenePhase) private var scenePhase
@@ -9,9 +10,10 @@ struct WatchLocalNowPlayingView: View {
     @Environment(\.isLuminanceReduced) private var reducedLuminance
     @State private var activeDialog: PlaybackDialog?
     @State private var isOnScreen = false
-    @State private var isClosing = false
+    @State private var crown = WatchCrownVolumeControl.Coordinator()
     @State private var immersion = WatchImmersivePlayback()
-    let onBack: () -> Void
+    let isSelected: Bool
+    let returnToLibrary: () -> Void
     private struct ImmersionTaskID: Equatable {
         let request: WatchImmersivePlayback.IdleRequest?
         let canPresent: Bool
@@ -24,16 +26,22 @@ struct WatchLocalNowPlayingView: View {
 
     private var choosingOutput: Bool { player.isSelectingAudioOutput }
 
-    private var acceptsCrownInput: Bool {
-        isOnScreen && !isClosing && scenePhase == .active && activeDialog == nil && !choosingOutput && player.currentURL != nil
+    private var acceptsInput: Bool {
+        isSelected && isOnScreen && scenePhase == .active && activeDialog == nil && !choosingOutput && player.currentURL != nil
     }
 
-    private var acceptsPrimaryGesture: Bool {
-        isOnScreen && !isClosing && scenePhase == .active && activeDialog == nil && !choosingOutput && player.currentURL != nil
+    private var isPlaying: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        // Exercise the idle timer against the silent layout fixture.
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-preview-player") && arguments.contains("-preview-playing") { return true }
+        #endif
+        return player.isPlaying
     }
 
     private var immersionAvailability: WatchImmersivePlayback.Availability {
-        .init(isBackground: scenePhase == .background, hasTrack: player.currentURL != nil,
+        .init(isSelected: isSelected, isBackground: scenePhase == .background,
+              hasTrack: player.currentURL != nil, isPlaying: isPlaying,
               isObstructed: activeDialog != nil || choosingOutput, isPreparing: player.isPreparing)
     }
 
@@ -44,20 +52,30 @@ struct WatchLocalNowPlayingView: View {
 
     var body: some View {
         let taskID = ImmersionTaskID(request: immersion.idleRequest,
-                                    canPresent: isOnScreen && !isClosing && immersionAvailability == .ready,
+                                    canPresent: isOnScreen && immersionAvailability == .ready,
                                     isInteractive: isInteractive)
-        WatchPlaybackPageContent(
-            acceptsPrimaryGesture: acceptsPrimaryGesture,
-            isImmersive: immersion.isImmersive,
-            showControls: registerInteraction,
-            chooseSpeed: { activeDialog = .speed },
-            chooseSleep: { activeDialog = .sleep },
-            chooseOutput: { player.requestAudioOutput() }
-        )
+        ZStack {
+            if player.currentURL != nil {
+                WatchPlaybackPageContent(
+                    acceptsPrimaryGesture: acceptsInput,
+                    isPlaying: isPlaying,
+                    isImmersive: immersion.isImmersive,
+                    showControls: registerInteraction,
+                    chooseSpeed: { activeDialog = .speed },
+                    chooseSleep: { activeDialog = .sleep },
+                    chooseOutput: { player.requestAudioOutput() }
+                )
+            } else if player.isPreparing {
+                ProgressView(L10n.text("正在准备…"))
+            } else {
+                ContentUnavailableView(L10n.text("未选择歌曲"), systemImage: "music.note")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         // Observe normal playback taps below the immersive touch layer.
         .simultaneousGesture(TapGesture().onEnded { registerInteraction() })
-        .watchPage {
+        .background {
             WatchPlaybackBackground(data: player.artworkData)
         }
         .overlay {
@@ -70,33 +88,25 @@ struct WatchLocalNowPlayingView: View {
             }
         }
         .overlay {
-            WatchVolumeFeedbackOverlay(isActive: acceptsCrownInput)
+            WatchVolumeFeedbackOverlay(isActive: acceptsInput)
         }
-        .contentShape(Rectangle())
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 16).onEnded { drag in
-                let translation = drag.translation
-                guard translation.width >= 36, translation.width > abs(translation.height) * 1.4 else { return }
-                dismissFromGesture()
-            }
-        )
-        .accessibilityAction(.escape, dismissFromGesture)
-        // The accessory wasn't mounted by this non-scrolling page, so its
-        // volume control never existed to request Crown focus.
-        // Keep the native control mounted at normal size/opacity behind the
-        // opaque page instead; hiding it would make native focus unreliable.
+        .accessibilityAction(.escape, returnToLibrary)
+        // Keep the native control attached behind the opaque background while
+        // this page is selected. Detach it when the lists need the Crown.
         .background(alignment: .trailing) {
-            WatchCrownVolumeControl(isFocused: acceptsCrownInput, isPlaying: player.isPlaying)
-                .frame(width: 28, height: 64)
-                .accessibilityHidden(true)
+            if isSelected && player.currentURL != nil {
+                WatchCrownVolumeControl(coordinator: crown, isFocused: acceptsInput, isPlaying: player.isPlaying)
+                    .frame(width: 28, height: 64)
+                    .accessibilityHidden(true)
+            }
         }
+        .ignoresSafeArea(.container, edges: .all)
         .confirmationDialog(activeDialog?.title ?? "", isPresented: dialogPresented, titleVisibility: .visible) {
             dialogActions
         }
         .onAppear {
             WatchCrownDiagnostics.record("page-appeared")
             traceNavigation("appeared")
-            isClosing = false
             isOnScreen = true
             #if DEBUG && targetEnvironment(simulator)
             if !previewApplied {
@@ -110,10 +120,12 @@ struct WatchLocalNowPlayingView: View {
         .onDisappear {
             WatchCrownDiagnostics.record("page-disappeared")
             traceNavigation("disappeared")
+            // A cached native tab may disappear without dismantling its bridge.
+            crown.resignFocus()
             isOnScreen = false
             activeDialog = nil
-            // Wrist-down can detach the view while keeping it frontmost.
-            // Let SwiftUI cancel the task and keep the deadline for reappearance.
+            // Preserve the deadline if wrist-down detaches the frontmost view.
+            if !isSelected || scenePhase == .active { immersion.suspend() }
         }
         .onChange(of: immersionAvailability, initial: true) { _, availability in
             withAnimation(immersionAnimation) {
@@ -152,55 +164,40 @@ struct WatchLocalNowPlayingView: View {
             previewImmersionCycleApplied = true
             do {
                 try await Task.sleep(for: .seconds(3))
-                guard isOnScreen else { return }
+                guard isSelected && isOnScreen else { return }
                 // Exercise the same exit handler without synthesizing touch,
                 // hand gestures, system volume changes, or audio playback.
                 WatchCrownDiagnostics.record("immersive-preview-exit")
                 registerInteraction()
             } catch { return }
         }
-        .task {
-            guard ProcessInfo.processInfo.arguments.contains("-preview-crown-cycle") else { return }
+        .task(id: isSelected) {
+            guard isSelected, ProcessInfo.processInfo.arguments.contains("-preview-crown-cycle") else { return }
             // One cancellable test sequence exercises real presentation and
-            // NavigationStack teardown without synthesizing Crown/OS input.
+            // tab switching without synthesizing Crown/OS input.
             do {
                 guard await WatchCrownDiagnostics.waitForInitialFocusRequest() else { return }
                 try await Task.sleep(for: .milliseconds(400))
-                guard isOnScreen else { return }
+                guard isSelected && isOnScreen else { return }
                 WatchCrownDiagnostics.record("cycle-dialog-open")
                 activeDialog = .speed
                 try await Task.sleep(for: .milliseconds(600))
-                guard isOnScreen else { return }
+                guard isSelected && isOnScreen else { return }
                 WatchCrownDiagnostics.record("cycle-dialog-close")
                 activeDialog = nil
                 try await Task.sleep(for: .milliseconds(600))
-                guard isOnScreen else { return }
+                guard isSelected && isOnScreen else { return }
                 WatchCrownDiagnostics.record("cycle-page-dismiss")
-                closePlayback()
+                returnToLibrary()
             } catch { return }
         }
         #endif
     }
 
     private func registerInteraction() {
-        guard !isClosing else { return }
+        guard isSelected && isOnScreen else { return }
         traceNavigation(immersion.isImmersive ? "restore-controls-requested" : "body-touch")
         withAnimation(immersionAnimation) { immersion.interact(at: WatchImmersivePlayback.now) }
-    }
-
-    private func dismissFromGesture() {
-        guard isOnScreen, isInteractive, activeDialog == nil, !choosingOutput else { return }
-        closePlayback()
-    }
-
-    private func closePlayback() {
-        guard !isClosing else { return }
-        traceNavigation("back-requested")
-        isClosing = true
-        immersion.suspend()
-        // The view that presented this page owns the navigation binding.
-        // Do not ask an environment dismiss action to infer that ownership.
-        onBack()
     }
 
     private func traceNavigation(_ event: String) {
@@ -247,12 +244,11 @@ struct WatchLocalNowPlayingView: View {
     }
 }
 
-/// This child receives the local clock-clearance values injected by watchPage.
 private struct WatchPlaybackPageContent: View {
     @EnvironmentObject private var player: WatchPlayer
-    @Environment(\.watchPageInsets) private var pageInsets
     @Environment(\.watchContentViewport) private var viewport
     let acceptsPrimaryGesture: Bool
+    let isPlaying: Bool
     let isImmersive: Bool
     let showControls: () -> Void
     let chooseSpeed: @MainActor () -> Void
@@ -296,14 +292,17 @@ private struct WatchPlaybackPageContent: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let layout = WatchPlaybackLayout(size: geometry.size,
+            let pageInsets = viewport?.metrics.playbackInsets
+            let top = pageInsets?.contentTop ?? 16
+            let controlSize = CGSize(width: geometry.size.width, height: max(0, geometry.size.height - top))
+            let layout = WatchPlaybackLayout(size: controlSize,
                 minimumBottom: pageInsets?.bottomControlBottom ?? 0)
             let leading = max(layout.horizontalInset, pageInsets?.metadataLeading ?? 0)
             let trailing = max(layout.horizontalInset, pageInsets?.metadataTrailing ?? 0)
-            let normalArtwork = CGRect(x: leading, y: (layout.metadataHeight - layout.artworkSize) / 2,
+            let normalArtwork = CGRect(x: leading, y: top + (layout.metadataHeight - layout.artworkSize) / 2,
                                        width: layout.artworkSize, height: layout.artworkSize)
             let titleX = normalArtwork.maxX + (layout.compact ? 8 : 10)
-            let normalTitle = CGRect(x: titleX, y: 0, width: max(0, geometry.size.width - trailing - titleX),
+            let normalTitle = CGRect(x: titleX, y: top, width: max(0, geometry.size.width - trailing - titleX),
                                      height: layout.metadataHeight)
             ZStack(alignment: .topLeading) {
                 VStack(spacing: layout.spacing) {
@@ -313,6 +312,7 @@ private struct WatchPlaybackPageContent: View {
                         .padding(.leading, max(0, (pageInsets?.bottomControlLeading ?? 0) - layout.horizontalInset))
                         .padding(.trailing, max(0, (pageInsets?.bottomControlTrailing ?? 0) - layout.horizontalInset))
                 }
+                .padding(.top, top)
                 .padding(.horizontal, layout.horizontalInset)
                 .padding(.bottom, layout.bottomInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -324,12 +324,10 @@ private struct WatchPlaybackPageContent: View {
                 WatchArtworkCaptionLayout(size: geometry.size,
                     normalArtwork: normalArtwork, normalTitle: normalTitle,
                     isImmersive: isImmersive,
-                    centeredVertically: viewport?.orientation.isLandscape ?? false,
-                    clockFrame: pageInsets?.bodyClockFrame ?? .null) {
+                    clockFrame: viewport?.metrics.clockFrame ?? .null) {
                     artworkControl(compact: layout.compact)
                     metadata(layout: layout)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity,
-                               alignment: isImmersive ? .top : .center)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
@@ -355,21 +353,22 @@ private struct WatchPlaybackPageContent: View {
     }
 
     private func metadata(layout: WatchPlaybackLayout) -> some View {
-            VStack(alignment: isImmersive ? .center : .leading, spacing: isImmersive ? 0 : 2) {
-                Text(!isImmersive && player.isPreparing ? L10n.text("正在准备…") : player.title)
-                    .font(.system(size: isImmersive ? 14 : (layout.compact ? 12 : 14), weight: .semibold))
-                    .foregroundStyle(AppPalette.textPrimary)
-                    .lineLimit(isImmersive ? 2 : (layout.tight ? 1 : 2)).minimumScaleFactor(0.85)
-                    .multilineTextAlignment(isImmersive ? .center : .leading)
+        VStack(alignment: isImmersive ? .center : .leading, spacing: 2) {
+            Text(!isImmersive && player.isPreparing ? L10n.text("正在准备…") : player.title)
+                .font(.system(size: isImmersive ? 14 : (layout.compact ? 12 : 14), weight: .semibold))
+                .foregroundStyle(AppPalette.textPrimary)
+                .lineLimit(isImmersive || layout.tight ? 1 : 2)
+                .minimumScaleFactor(isImmersive ? 0.7 : 0.85)
+                .truncationMode(.tail)
+                .multilineTextAlignment(isImmersive ? .center : .leading)
+            if !isImmersive {
                 Text(player.artist.isEmpty ? L10n.text("未知歌手") : player.artist)
                     .font(.system(size: layout.compact ? 10 : 11))
                     .foregroundStyle(AppPalette.textSecondary)
                     .lineLimit(1)
-                    .opacity(isImmersive ? 0 : 1)
-                    .frame(height: isImmersive ? 0 : nil)
-                    .accessibilityHidden(isImmersive)
             }
-            .frame(maxWidth: .infinity, alignment: isImmersive ? .center : .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: isImmersive ? .center : .leading)
     }
 
     private func playbackOptions(height: CGFloat) -> some View {
@@ -412,9 +411,9 @@ private struct WatchPlaybackPageContent: View {
                 Group {
                     if player.isPreparing { ProgressView().tint(AppPalette.controlForeground) }
                     else {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: height < 46 ? 18 : 23, weight: .semibold))
-                            .offset(x: player.isPlaying ? 0 : 1)
+                            .offset(x: isPlaying ? 0 : 1)
                     }
                 }
                 .foregroundStyle(AppPalette.controlForeground)
@@ -422,7 +421,7 @@ private struct WatchPlaybackPageContent: View {
                 .background(AppPalette.accent, in: Circle())
                 .contentShape(Circle())
             }
-            .accessibilityLabel(player.isPlaying ? L10n.text("暂停") : L10n.text("播放"))
+            .accessibilityLabel(isPlaying ? L10n.text("暂停") : L10n.text("播放"))
             nextControl(height: height)
         }
         .buttonStyle(.plain)
@@ -455,26 +454,26 @@ private struct WatchPlaybackPageContent: View {
 
 }
 
-/// Measure the actual caption before centering the landscape composition;
-/// reserving two lines for a one-line title would leave it visibly top-heavy.
+/// Measure the single-line caption before centering the pair on the display.
 private struct WatchArtworkCaptionLayout: Layout {
     let size: CGSize
     let normalArtwork: CGRect
     let normalTitle: CGRect
     let isImmersive: Bool
-    let centeredVertically: Bool
     let clockFrame: CGRect
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { size }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let column = WatchImmersiveLayout(size: size, clockFrame: clockFrame,
-                                         centeredVertically: centeredVertically)
-        let titleHeight = centeredVertically && isImmersive
-            ? subviews[1].sizeThatFits(ProposedViewSize(width: column.titleFrame.width, height: nil)).height : 34
-        let immersive = WatchImmersiveLayout(size: size, clockFrame: clockFrame,
-            titleHeight: titleHeight, centeredVertically: centeredVertically)
-        let frames = isImmersive ? [immersive.artworkFrame, immersive.titleFrame] : [normalArtwork, normalTitle]
+        let frames: [CGRect]
+        if isImmersive {
+            let column = WatchImmersiveLayout(size: size, clockFrame: clockFrame, titleHeight: 0)
+            let titleSize = subviews[1].sizeThatFits(ProposedViewSize(width: column.titleFrame.width, height: nil))
+            let layout = WatchImmersiveLayout(size: size, clockFrame: clockFrame, titleHeight: titleSize.height)
+            frames = [layout.artworkFrame, layout.titleFrame]
+        } else {
+            frames = [normalArtwork, normalTitle]
+        }
         for (index, frame) in frames.enumerated() {
             subviews[index].place(at: CGPoint(x: bounds.minX + frame.midX, y: bounds.minY + frame.midY),
                                   anchor: .center, proposal: ProposedViewSize(frame.size))
@@ -588,10 +587,11 @@ private struct WatchPlaybackLayout {
 /// The Crown changes system local output volume, without volume polling or
 /// programmatic writes to system volume.
 private struct WatchCrownVolumeControl: WKInterfaceObjectRepresentable {
+    let coordinator: Coordinator
     let isFocused: Bool
     let isPlaying: Bool
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { coordinator }
 
     func makeWKInterfaceObject(context: Context) -> WKInterfaceVolumeControl {
         WatchCrownDiagnostics.record("made")
@@ -607,15 +607,21 @@ private struct WatchCrownVolumeControl: WKInterfaceObjectRepresentable {
 
     static func dismantleWKInterfaceObject(_ object: WKInterfaceVolumeControl, coordinator: Coordinator) {
         WatchCrownDiagnostics.record("dismantled")
-        coordinator.stop(object)
+        coordinator.detach(object)
     }
 
     @MainActor final class Coordinator {
+        private weak var attachedControl: WKInterfaceVolumeControl?
         private var wantsFocus: Bool?
         private var wasPlaying = false
         private var focusTask: Task<Void, Never>?
 
         func update(_ control: WKInterfaceVolumeControl, focused: Bool, isPlaying: Bool) {
+            if attachedControl !== control {
+                resignFocus()
+                attachedControl = control
+                wantsFocus = nil
+            }
             // An initial paused session may ignore focus. Retry after real audio
             // activation completes, while respecting any presented system UI.
             let playbackStarted = isPlaying && !wasPlaying
@@ -637,13 +643,20 @@ private struct WatchCrownVolumeControl: WKInterfaceObjectRepresentable {
             }
         }
 
-        func stop(_ control: WKInterfaceVolumeControl) {
-            wantsFocus = false
-            wasPlaying = false
+        func resignFocus() {
             focusTask?.cancel()
             focusTask = nil
-            control.resignFocus()
+            wasPlaying = false
+            guard wantsFocus == true, let attachedControl else { return }
+            wantsFocus = false
+            attachedControl.resignFocus()
             WatchCrownDiagnostics.record("focus-resigned")
+        }
+
+        func detach(_ control: WKInterfaceVolumeControl) {
+            guard attachedControl === control else { return }
+            resignFocus()
+            attachedControl = nil
         }
     }
 }

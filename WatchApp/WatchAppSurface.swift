@@ -11,18 +11,10 @@ private struct WatchContentViewportKey: EnvironmentKey {
     static let defaultValue: WatchContentViewport? = nil
 }
 
-private struct WatchPageInsetsKey: EnvironmentKey {
-    static let defaultValue: WatchPageInsets? = nil
-}
-
 extension EnvironmentValues {
     var watchContentViewport: WatchContentViewport? {
         get { self[WatchContentViewportKey.self] }
         set { self[WatchContentViewportKey.self] = newValue }
-    }
-    var watchPageInsets: WatchPageInsets? {
-        get { self[WatchPageInsetsKey.self] }
-        set { self[WatchPageInsetsKey.self] = newValue }
     }
 }
 
@@ -52,13 +44,12 @@ struct WatchAppSurface<Content: View>: View {
             content
                 .environment(\.watchContentViewport, WatchContentViewport(metrics: metrics))
                 .frame(width: metrics.logicalSize.width, height: metrics.logicalSize.height)
-                .background(AppPalette.background)
+                .background(Color.black)
                 .rotationEffect(.degrees(Double(display.orientation.rawValue)))
                 .position(metrics.physicalCanvasCenter(in: CGRect(origin: .zero, size: geometry.size)))
                 .animation(reducedLuminance ? nil : .easeInOut(duration: 0.2), value: display.orientation)
         }
         .ignoresSafeArea(.container, edges: .all)
-        .foregroundStyle(AppPalette.textPrimary)
-        .background(AppPalette.background)
+        .background(Color.black)
     }
 }

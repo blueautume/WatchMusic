@@ -7,8 +7,9 @@ struct WatchImmersivePlayback {
     enum Availability {
         case suspended, preparing, ready
 
-        init(isBackground: Bool, hasTrack: Bool, isObstructed: Bool, isPreparing: Bool) {
-            if isBackground || !hasTrack || isObstructed { self = .suspended }
+        init(isSelected: Bool, isBackground: Bool, hasTrack: Bool, isPlaying: Bool,
+             isObstructed: Bool, isPreparing: Bool) {
+            if !isSelected || isBackground || !hasTrack || !isPlaying || isObstructed { self = .suspended }
             else { self = isPreparing ? .preparing : .ready }
         }
     }
@@ -68,35 +69,28 @@ struct WatchImmersivePlayback {
     }
 }
 
-/// Both the cover and its caption use the same safe column. The system clock
-/// can occupy a lower corner after rotation, not only the usual top corner.
+/// Mirror any clock clearance across the full display so neither rotation nor
+/// the controls' top inset can shift the cover and caption away from center.
 struct WatchImmersiveLayout {
     let artworkFrame: CGRect
     let titleFrame: CGRect
 
-    init(size: CGSize, clockFrame: CGRect = .null, titleHeight: CGFloat = 34,
-         centeredVertically: Bool = false) {
-        let inset: CGFloat = 12
+    init(size: CGSize, clockFrame: CGRect = .null, titleHeight: CGFloat) {
+        var horizontal: CGFloat = 12
+        var vertical: CGFloat = 12
+        let clock = CGRect(origin: .zero, size: size).intersection(clockFrame)
+        if !clock.isEmpty {
+            if clock.width > clock.height {
+                vertical = max(vertical, min(clock.maxY, size.height - clock.minY) + 4)
+            } else {
+                horizontal = max(horizontal, min(clock.maxX, size.width - clock.minX) + 4)
+            }
+        }
         let gap: CGFloat = 8
-        let top: CGFloat = centeredVertically ? 12 : 2
-        var bottom: CGFloat = 12
-        if !clockFrame.isNull, clockFrame.width > size.width * 0.4,
-           clockFrame.minY > size.height / 2, clockFrame.minY < size.height {
-            bottom = max(bottom, size.height - clockFrame.minY + 8)
-        }
-        let band = CGRect(x: 0, y: top, width: size.width, height: max(0, size.height - top - bottom))
-        var leading = inset
-        var trailing = inset
-        if !clockFrame.isNull, clockFrame.intersects(band) {
-            if clockFrame.midX < size.width / 2 { leading = max(leading, clockFrame.maxX + 6) }
-            else { trailing = max(trailing, size.width - clockFrame.minX + 6) }
-        }
-        let width = max(0, size.width - leading - trailing)
-        let side = max(0, min(width, band.height - titleHeight - gap))
-        let centerX = leading + width / 2
-        let groupHeight = side + gap + titleHeight
-        let groupY = centeredVertically ? band.midY - groupHeight / 2 : top
-        artworkFrame = CGRect(x: centerX - side / 2, y: groupY, width: side, height: side)
-        titleFrame = CGRect(x: leading, y: artworkFrame.maxY + gap, width: width, height: titleHeight)
+        let width = max(0, size.width - 2 * horizontal)
+        let side = max(0, min(width, size.height - 2 * vertical - titleHeight - gap))
+        let groupY = (size.height - side - gap - titleHeight) / 2
+        artworkFrame = CGRect(x: (size.width - side) / 2, y: groupY, width: side, height: side)
+        titleFrame = CGRect(x: horizontal, y: artworkFrame.maxY + gap, width: width, height: titleHeight)
     }
 }

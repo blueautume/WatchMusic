@@ -10,7 +10,7 @@ struct LANTransferView: View {
         GeometryReader { geometry in
             let layout = LANTransferLayout(size: geometry.size, clockFrame: viewport?.clockFrame ?? .zero)
             ZStack {
-                // Keep the same scroll view mounted across wrist-down/up so
+                // Keep the same list mounted across wrist-down/up so
                 // its position and stable file identities survive Always On.
                 activeContent(layout: layout)
                     .opacity(reducedLuminance ? 0 : 1)
@@ -36,16 +36,12 @@ struct LANTransferView: View {
         VStack(spacing: 6) {
             if layout.compactControls { compactSummary(layout: layout) }
             else { summary(layout: layout, reduced: false) }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(reception.files) { file in fileRow(file) }
-                }
-                .padding(.vertical, 2)
-            }
-            .scrollIndicators(.visible)
-            .defaultScrollAnchor(initialScrollAnchor)
-            .padding(.leading, layout.listLeading).padding(.trailing, layout.listTrailing)
-            .accessibilityLabel(L10n.text("本批任务"))
+            List(reception.files) { file in fileRow(file) }
+                .watchListStyle()
+                .defaultScrollAnchor(initialScrollAnchor)
+                .padding(.leading, max(0, layout.listLeading - 14))
+                .padding(.trailing, max(0, layout.listTrailing - 14))
+                .accessibilityLabel(L10n.text("本批任务"))
             if !layout.compactControls {
                 cancelButton(compact: false)
                     .padding(.leading, layout.cancelLeading).padding(.trailing, layout.cancelTrailing)

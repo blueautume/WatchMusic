@@ -2,15 +2,20 @@ import CoreGraphics
 import Foundation
 
 /// Deterministic deadlines exercise late/canceled task delivery without sleeps.
-/// Geometry checks use the same body-local system clock as the actual page.
+/// Geometry checks use the full display and the actual rotated clock bounds.
 @main
 struct WatchImmersivePlaybackTests {
     private static var checks = 0
     private static var failures: [String] = []
     private static let epsilon: CGFloat = 0.000_001
-    private static let frontmost = WatchImmersivePlayback.Availability(
-        isBackground: false, hasTrack: true, isObstructed: false, isPreparing: false
-    )
+    private static let frontmost = availability()
+
+    private static func availability(isSelected: Bool = true, isBackground: Bool = false, hasTrack: Bool = true,
+                                     isPlaying: Bool = true, isObstructed: Bool = false,
+                                     isPreparing: Bool = false) -> WatchImmersivePlayback.Availability {
+        .init(isSelected: isSelected, isBackground: isBackground, hasTrack: hasTrack, isPlaying: isPlaying,
+              isObstructed: isObstructed, isPreparing: isPreparing)
+    }
 
     static func main() {
         verifyExactDeadlineAndOneShotEntry()
@@ -149,12 +154,18 @@ struct WatchImmersivePlaybackTests {
 
     private static func verifyUnavailablePageRestartsIdleWindow() {
         let unavailable: [(String, WatchImmersivePlayback.Availability)] = [
-            ("entering the background", .init(isBackground: true, hasTrack: true, isObstructed: false, isPreparing: false)),
-            ("opening a dialog or output picker", .init(isBackground: false, hasTrack: true, isObstructed: true, isPreparing: false)),
-            ("losing the selected track", .init(isBackground: false, hasTrack: false, isObstructed: false, isPreparing: false))
+            ("switching to the library tab", availability(isSelected: false)),
+            ("pausing or stopping playback", availability(isPlaying: false)),
+            ("preparing while stopped", availability(isPlaying: false, isPreparing: true)),
+            ("entering the background", availability(isBackground: true)),
+            ("opening a dialog or output picker", availability(isObstructed: true)),
+            ("losing the selected track", availability(hasTrack: false))
         ]
         for (event, availability) in unavailable {
             var state = WatchImmersivePlayback()
+            state.updateAvailability(availability, at: -10)
+            state.interact(at: -9)
+            check(state.idleRequest == nil && !state.isImmersive, "\(event) cannot arm a timer on first presentation or touch")
             state.updateAvailability(frontmost, at: 0)
             let before = request(state, "before \(event)")
             state.updateAvailability(availability, at: 2)
@@ -177,9 +188,7 @@ struct WatchImmersivePlaybackTests {
     }
 
     private static func verifyPreparationWhileImmersive() {
-        let preparing = WatchImmersivePlayback.Availability(
-            isBackground: false, hasTrack: true, isObstructed: false, isPreparing: true
-        )
+        let preparing = availability(isPreparing: true)
         var state = WatchImmersivePlayback()
         state.updateAvailability(preparing, at: 0)
         check(!state.isImmersive && state.idleRequest == nil, "preparing playback does not arm an entry deadline")
@@ -188,7 +197,7 @@ struct WatchImmersivePlaybackTests {
         check(state.enter(for: first, at: 5), "fixture reaches immersive playback")
         state.updateAvailability(preparing, at: 6)
         check(state.isImmersive && state.idleRequest == nil,
-              "temporarily preparing the next track preserves an existing immersive presentation")
+              "preparing the next track while still playing preserves an existing immersive presentation")
         state.updateAvailability(frontmost, at: 8)
         check(state.isImmersive && state.idleRequest == nil,
               "preparation completion keeps immersive mode without starting another timer")
@@ -213,45 +222,34 @@ struct WatchImmersivePlaybackTests {
                 for hidesClock in [false, true] {
                     let metrics = WatchSurfaceMetrics(physicalSize: physical, orientation: orientation,
                                                       hidesSystemClock: hidesClock)
-                    let insets = metrics.pageInsets(hasAction: false)
-                    let size = CGSize(width: metrics.logicalSize.width,
-                                      height: metrics.logicalSize.height - insets.contentTop)
-                    for captionHeight: CGFloat in [17, 20, 34, 46] {
+                    let size = metrics.logicalSize
+                    for captionHeight: CGFloat in [12, 14.5, 17, 20] {
                         let context = "\(Int(physical.width))×\(Int(physical.height)), \(orientation), hides clock \(hidesClock), caption \(captionHeight)"
-                        verifyLayout(WatchImmersiveLayout(size: size, clockFrame: insets.bodyClockFrame,
-                                                         titleHeight: captionHeight, centeredVertically: orientation.isLandscape),
-                                     size: size, clock: insets.bodyClockFrame,
-                                     titleHeight: captionHeight, centeredVertically: orientation.isLandscape, context: context)
-                    }
-                    if orientation == .portrait {
-                        let legacy = WatchImmersiveLayout(size: size, clockFrame: insets.bodyClockFrame)
-                        let explicit = WatchImmersiveLayout(size: size, clockFrame: insets.bodyClockFrame,
-                                                           titleHeight: 34, centeredVertically: false)
-                        let expectedSide = min(size.width - 24, size.height - 2 - 12 - 34 - 8)
-                        check(legacy.artworkFrame == explicit.artworkFrame && legacy.titleFrame == explicit.titleFrame,
-                              "\(physical): portrait uses the default layout")
-                        check(close(legacy.artworkFrame.minY, 2), "\(physical): portrait retains its top position within the body")
-                        check(close(legacy.artworkFrame.width, expectedSide), "\(physical): portrait fills the space reserved for the cover")
-                        check(close(legacy.titleFrame.minY, 2 + expectedSide + 8) && close(legacy.titleFrame.height, 34),
-                              "\(physical): portrait retains the caption spacing and reserved height")
+                        let layout = WatchImmersiveLayout(size: size, clockFrame: metrics.clockFrame, titleHeight: captionHeight)
+                        verifyLayout(layout, size: size, clock: metrics.clockFrame,
+                                     titleHeight: captionHeight, context: context)
+                        if hidesClock {
+                            let side = min(size.width - 24, size.height - 24 - captionHeight - 8)
+                            check(close(layout.artworkFrame.width, side), context + ": art fills the available safe area")
+                        }
                     }
                 }
             }
         }
-        let size = CGSize(width: 162, height: 151)
-        let plain = WatchImmersiveLayout(size: size)
-        let offscreen = WatchImmersiveLayout(size: size, clockFrame: CGRect(x: 72, y: -46, width: 90, height: 32))
+        let size = CGSize(width: 162, height: 197)
+        let plain = WatchImmersiveLayout(size: size, titleHeight: 17)
+        let offscreen = WatchImmersiveLayout(size: size, clockFrame: CGRect(x: 72, y: -46, width: 90, height: 32),
+                                            titleHeight: 17)
         check(plain.artworkFrame == offscreen.artworkFrame && plain.titleFrame == offscreen.titleFrame,
               "the portrait clock above the content does not unnecessarily shrink immersive artwork")
 
         // A wide clock obstacle forces a narrow safe column: centering must
         // still work when available width, rather than height, limits the cover.
         let limitedSize = CGSize(width: 257, height: 211)
-        let wideClock = CGRect(x: 0, y: 0, width: 100, height: 90)
-        let widthLimited = WatchImmersiveLayout(size: limitedSize, clockFrame: wideClock,
-                                               titleHeight: 17, centeredVertically: true)
+        let wideClock = CGRect(x: 0, y: 0, width: 68, height: 90)
+        let widthLimited = WatchImmersiveLayout(size: limitedSize, clockFrame: wideClock, titleHeight: 17)
         verifyLayout(widthLimited, size: limitedSize, clock: wideClock, titleHeight: 17,
-                     centeredVertically: true, context: "width-limited landscape column")
+                     context: "width-limited landscape column")
         check(close(widthLimited.artworkFrame.width, widthLimited.titleFrame.width),
               "the narrow safe column actually limits the cover width")
         check(widthLimited.artworkFrame.minY > 12 + epsilon,
@@ -259,7 +257,7 @@ struct WatchImmersivePlaybackTests {
     }
 
     private static func verifyLayout(_ layout: WatchImmersiveLayout, size: CGSize, clock: CGRect,
-                                     titleHeight: CGFloat, centeredVertically: Bool, context: String) {
+                                     titleHeight: CGFloat, context: String) {
         let cover = layout.artworkFrame
         let title = layout.titleFrame
         let bounds = CGRect(origin: .zero, size: size)
@@ -280,15 +278,11 @@ struct WatchImmersivePlaybackTests {
         check(title.minX >= 12 - epsilon && title.maxX <= size.width - 12 + epsilon,
               context + ": caption keeps curved-edge horizontal breathing room")
         check(title.maxY <= size.height - 12 + epsilon, context + ": the title retains bottom breathing room")
-        if centeredVertically {
-            let group = cover.union(title)
-            check(close(group.midY, size.height / 2),
-                  context + ": the actual cover and caption group is vertically centered")
-            check(close(cover.minY, size.height - title.maxY),
-                  context + ": the visible group has equal top and bottom margins")
-            check(cover.minY >= 12 - epsilon,
-                  context + ": centering preserves at least twelve points above the cover")
-        }
+        let group = cover.union(title)
+        check(close(group.midX, size.width / 2), context + ": the group is horizontally centered on the display")
+        check(close(group.midY, size.height / 2), context + ": the group is vertically centered on the display")
+        check(close(cover.minY, size.height - title.maxY), context + ": the group has equal top and bottom margins")
+        check(cover.minY >= 12 - epsilon, context + ": centering preserves at least twelve points above the cover")
     }
 
     private static func request(_ state: WatchImmersivePlayback, _ context: String) -> WatchImmersivePlayback.IdleRequest {
