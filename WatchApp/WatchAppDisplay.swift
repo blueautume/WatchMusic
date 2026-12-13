@@ -6,8 +6,6 @@ import WatchKit
 @MainActor
 final class WatchAppDisplay: ObservableObject {
     @Published private(set) var orientation = WatchTransferOrientation.portrait
-    @Published private(set) var isCharging = false
-    @Published private(set) var batteryPercentage: Int?
 
     private let motion = CMMotionManager()
     private let motionQueue: OperationQueue = {
@@ -23,6 +21,7 @@ final class WatchAppDisplay: ObservableObject {
     private var activeMotionGeneration: UInt64?
     private var originalBatteryMonitoring: Bool?
     private var isForeground = false
+    private var isCharging = false
 
     func start(foreground: Bool) {
         guard originalBatteryMonitoring == nil else { setForeground(foreground); return }
@@ -70,8 +69,8 @@ final class WatchAppDisplay: ObservableObject {
             return
         }
         guard batteryTimer == nil else { return }
-        // WatchKit exposes battery values without a change notification. Keep
-        // polling only while the app is visible, including during scrolling.
+        // WatchKit exposes charging state without a change notification. Poll
+        // while the app is visible so rotation can start or stop on the charger.
         let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refreshPower() }
         }
@@ -82,23 +81,14 @@ final class WatchAppDisplay: ObservableObject {
 
     private func refreshPower() {
         // A main-actor timer task can already be queued when the timer stops.
-        // Keep the last visible values until foreground monitoring resumes.
         guard isForeground else { return }
-        let device = WKInterfaceDevice.current()
-        let state = device.batteryState
+        let state = WKInterfaceDevice.current().batteryState
         var charging = state == .charging || state == .full
-        let level = device.batteryLevel
-        var percentage: Int? = level.isFinite && (0...1).contains(level)
-            ? Int((level * 100).rounded()) : nil
         #if DEBUG && targetEnvironment(simulator)
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("-preview-charging") { charging = true }
         if arguments.contains("-preview-unplugged") { charging = false }
-        if let flag = arguments.firstIndex(of: "-preview-battery"), arguments.indices.contains(flag + 1) {
-            percentage = Int(arguments[flag + 1]).flatMap { (0...100).contains($0) ? $0 : nil }
-        }
         #endif
-        if batteryPercentage != percentage { batteryPercentage = percentage }
         if isCharging != charging {
             isCharging = charging
             tracker.reset()

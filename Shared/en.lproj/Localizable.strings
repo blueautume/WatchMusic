@@ -215,7 +215,6 @@
 "暂时无法打开协议" = "Unable to Open Agreement";
 "更多播放选项" = "More Playback Options";
 "有 %lld 项需要处理：\n%@%@" = "Items needing attention: %lld\n%@%@";
-"未充电" = "Not charging";
 "未命名歌曲" = "Untitled song";
 "未完成的传输会停止，手表上的音乐会保留。" = "Unfinished transfers will stop. Music on your watch will be kept.";
 "未开启" = "Off";
@@ -251,7 +250,6 @@
 "正在估算速度…" = "Estimating speed…";
 "正在保存…" = "Saving…";
 "正在保存歌曲…" = "Saving music…";
-"正在充电" = "Charging";
 "正在准备…" = "Preparing…";
 "正在准备局域网传输…" = "Preparing Wi-Fi transfer…";
 "正在准备播放，请稍后编辑队列。" = "Preparing playback. Wait a moment before editing the queue.";
@@ -281,8 +279,6 @@
 "点击“同意并继续”，表示你已阅读并同意《隐私协议》和《用户协议》。" = "By tapping “Agree and Continue,” you confirm that you have read and agree to the Privacy Policy and Terms of Use.";
 "版本 %@" = "Version %@";
 "用户协议" = "Terms of Use";
-"电量暂不可用" = "Battery level unavailable";
-"电量百分之%@" = "Battery, %@ percent";
 "百分之%@" = "%@ percent";
 "目录" = "Folder";
 "目录名、文件名或传输标识无效" = "The folder name, file name, or transfer ID isn’t valid.";
@@ -405,7 +401,3 @@
 "接收结束" = "Reception ended";
 "已保存" = "Saved";
 "等待接收" = "Waiting";
-"手机媒体控制" = "Phone Controls";
-"由系统选择播放来源" = "System audio source";
-"先在 iPhone 开始播放，再从音乐库打开“手机媒体控制”。系统会选择当前或最近的播放来源，也可能显示手表上的媒体。" = "Start playback on iPhone, then open Phone Controls from the library. The system selects the current or most recent audio source, which may also be on your watch.";
-"互点两下切歌：在手表“设置 → 手势 → 互点两下 → 播放”中选择“跳过”。需要支持该手势的手表，实际操作由系统和媒体来源决定。" = "To skip with Double Tap, choose Skip in Settings → Gestures → Double Tap → Playback on your watch. Requires a supported watch. Actions depend on the system and media source.";

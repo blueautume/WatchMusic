@@ -1,10 +1,10 @@
 import SwiftUI
 
 struct WatchContentViewport {
-    let size: CGSize
-    let orientation: WatchTransferOrientation
-    let clockFrame: CGRect
     let metrics: WatchSurfaceMetrics
+
+    var orientation: WatchTransferOrientation { metrics.orientation }
+    var clockFrame: CGRect { metrics.clockFrame }
 }
 
 private struct WatchContentViewportKey: EnvironmentKey {
@@ -36,20 +36,29 @@ struct WatchAppSurface<Content: View>: View {
     init(@ViewBuilder content: () -> Content) { self.content = content() }
 
     var body: some View {
+        #if DEBUG
+        // The public overlay preference leaves the watchOS clock visible.
+        surface(hidesSystemClock: true)
+            ._statusBarHidden(true)
+        #else
+        surface(hidesSystemClock: false)
+        #endif
+    }
+
+    private func surface(hidesSystemClock: Bool) -> some View {
         GeometryReader { geometry in
-            let metrics = WatchSurfaceMetrics(physicalSize: geometry.size, orientation: display.orientation)
+            let metrics = WatchSurfaceMetrics(physicalSize: geometry.size, orientation: display.orientation,
+                                              hidesSystemClock: hidesSystemClock)
             content
-                .environment(\.watchContentViewport, WatchContentViewport(size: metrics.logicalSize,
-                    orientation: display.orientation, clockFrame: metrics.clockFrame, metrics: metrics))
+                .environment(\.watchContentViewport, WatchContentViewport(metrics: metrics))
                 .frame(width: metrics.logicalSize.width, height: metrics.logicalSize.height)
                 .background(AppPalette.background)
                 .rotationEffect(.degrees(Double(display.orientation.rawValue)))
                 .position(metrics.physicalCanvasCenter(in: CGRect(origin: .zero, size: geometry.size)))
                 .animation(reducedLuminance ? nil : .easeInOut(duration: 0.2), value: display.orientation)
         }
-        .ignoresSafeArea()
+        .ignoresSafeArea(.container, edges: .all)
         .foregroundStyle(AppPalette.textPrimary)
         .background(AppPalette.background)
-        .persistentSystemOverlays(.visible)
     }
 }

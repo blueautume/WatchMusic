@@ -7,7 +7,6 @@ struct OfflineWatchApp: App {
     @StateObject private var library = WatchLibrary.shared
     @StateObject private var player: WatchPlayer
     @StateObject private var display = WatchAppDisplay()
-    @State private var showingSystemNowPlaying = false
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -19,11 +18,6 @@ struct OfflineWatchApp: App {
             WatchAppSurface { rootView }
                 .environmentObject(library).environmentObject(player).environmentObject(display)
                 .tint(AppPalette.accent)
-                // Present outside the rotating canvas and custom navigation
-                // layout so watchOS owns the media page and its Close button.
-                .sheet(isPresented: $showingSystemNowPlaying) {
-                    WatchSystemNowPlayingView()
-                }
                 .onAppear {
                     player.setApplicationInBackground(scenePhase == .background)
                     player.setApplicationActive(scenePhase == .active)
@@ -47,11 +41,6 @@ struct OfflineWatchApp: App {
                 #if DEBUG
                 .task {
                     if scenePhase == .active { library.startLANPreviewIfRequested() }
-                    #if targetEnvironment(simulator)
-                    if ProcessInfo.processInfo.arguments.contains("-preview-system-now-playing") {
-                        showingSystemNowPlaying = true
-                    }
-                    #endif
                 }
                 #endif
         }
@@ -72,7 +61,7 @@ struct OfflineWatchApp: App {
     #if DEBUG
     @ViewBuilder private var debugRootView: some View {
         if ProcessInfo.processInfo.arguments.contains("-preview-player") {
-            FolderListView(openSystemNowPlaying: openSystemNowPlaying).task {
+            FolderListView().task {
                 let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 let fixture = documents.appendingPathComponent("Music/UI预览/测试旋律.flac")
                 if FileManager.default.fileExists(atPath: fixture.path) { player.prepareLayoutPreview(fixture) }
@@ -83,11 +72,11 @@ struct OfflineWatchApp: App {
         } else if ProcessInfo.processInfo.arguments.contains("-preview-watch-info") {
             WatchLibraryInfoView()
         } else if ProcessInfo.processInfo.arguments.contains("-preview-watch-new-folder") {
-            WatchNameEntry(title: L10n.text("新建目录"), initial: "", prompt: L10n.text("目录名称")) { _, done in done(false) }
+            WatchNameEntry(initial: "", prompt: L10n.text("目录名称")) { _, done in done(false) }
         } else if ProcessInfo.processInfo.arguments.contains("-preview-watch-folder-actions") {
             WatchFolderActionsView(folderName: "Evening Run Playlist")
         } else if ProcessInfo.processInfo.arguments.contains("-preview-watch-rename-folder") {
-            WatchNameEntry(title: L10n.text("重命名目录"), initial: "Evening Run Playlist", prompt: L10n.text("目录名称"), compactTitle: L10n.text("重命名")) { _, done in done(false) }
+            WatchNameEntry(initial: "Evening Run Playlist", prompt: L10n.text("目录名称")) { _, done in done(false) }
         } else { applicationView }
     }
     private var transferPreview: LANReceptionStatus {
@@ -118,10 +107,8 @@ struct OfflineWatchApp: App {
     @ViewBuilder private var applicationView: some View {
         if let reception = library.lanReception {
             LANTransferView(reception: reception, cancel: library.cancelLANTransfer)
-        } else { FolderListView(openSystemNowPlaying: openSystemNowPlaying) }
+        } else { FolderListView() }
     }
-
-    private func openSystemNowPlaying() { showingSystemNowPlaying = true }
 }
 
 private extension ScenePhase {
@@ -152,25 +139,12 @@ struct FolderListView: View {
     @State private var libraryInfo = false
     @State private var previewTrackList = false
     @State private var showingPlayer = false
-    let openSystemNowPlaying: () -> Void
     #if DEBUG && targetEnvironment(simulator)
     @State private var previewNavigationApplied = false
     #endif
     var body: some View {
         NavigationStack {
             List {
-                Button(action: openSystemNowPlaying) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Image(systemName: "iphone")
-                            Text(L10n.text("手机媒体控制"))
-                                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                        }.font(.headline)
-                        Text(L10n.text("由系统选择播放来源")).font(.caption2).foregroundStyle(.secondary)
-                    }
-                }
-                .accessibilityIdentifier("phone-media-control")
-                .watchCardRow()
                 if player.currentURL != nil {
                     Button { showingPlayer = true } label: {
                         HStack(spacing: 9) {
@@ -212,7 +186,7 @@ struct FolderListView: View {
                 }
                 Button { libraryInfo = true } label: { Label(L10n.text("存储与连接"), systemImage: "internaldrive") }.font(.caption).watchCardRow()
             }
-            .watchPage(title: L10n.text("随身音乐"), showsBattery: true)
+            .watchPage()
             .navigationDestination(isPresented: $previewTrackList) { WatchTrackListView(folderName: nil) }
             .navigationDestination(isPresented: $showingPlayer) {
                 WatchLocalNowPlayingView(onBack: { showingPlayer = false })
@@ -234,7 +208,7 @@ struct FolderListView: View {
             #endif
             .sheet(isPresented: $newFolder) {
                 WatchAppSurface {
-                    WatchNameEntry(title: L10n.text("新建目录"), initial: "", prompt: L10n.text("目录名称")) { name, done in library.createFolder(name, completion: done) }
+                    WatchNameEntry(initial: "", prompt: L10n.text("目录名称")) { name, done in library.createFolder(name, completion: done) }
                 }
             }
             .sheet(isPresented: $libraryInfo) { WatchAppSurface { WatchLibraryInfoView() } }
@@ -287,7 +261,7 @@ private struct WatchTrackListView: View {
                 Button { managingFolder = true } label: { Label(L10n.text("管理此目录"), systemImage: "folder.badge.gearshape") }.font(.caption).watchCardRow()
             }
         }
-        .watchPage(title: folderName ?? L10n.text("全部歌曲"), action: { dismiss() }, symbol: "chevron.left")
+        .watchPage(action: { dismiss() }, symbol: "chevron.left")
         .navigationDestination(isPresented: $showingPlayer) {
             WatchLocalNowPlayingView(onBack: { showingPlayer = false })
         }
@@ -320,9 +294,9 @@ private struct WatchTrackActionsView: View {
                 Button { renaming = true } label: { Label(L10n.text("重命名"), systemImage: "pencil") }.watchCardRow()
                 Button { moving = true } label: { Label(L10n.text("移动到目录"), systemImage: "folder") }.watchCardRow()
                 Button(role: .destructive) { deleting = true } label: { Label(L10n.text("删除歌曲"), systemImage: "trash") }.watchCardRow()
-            }.watchPage(title: L10n.text("管理歌曲"), compactTitle: L10n.text("歌曲"), action: { dismiss() })
+            }.watchPage(action: { dismiss() })
                 .sheet(isPresented: $renaming) {
-                    WatchAppSurface { WatchNameEntry(title: L10n.text("重命名歌曲"), initial: track.deletingPathExtension().lastPathComponent, prompt: L10n.text("歌曲名称"), compactTitle: L10n.text("重命名")) { value, done in
+                    WatchAppSurface { WatchNameEntry(initial: track.deletingPathExtension().lastPathComponent, prompt: L10n.text("歌曲名称")) { value, done in
                         library.renameTrack(track, to: value) { success in
                             done(success)
                             if success { if !FileManager.default.fileExists(atPath: track.path) { player.removeFromQueue(track) }; dismiss() }
@@ -340,7 +314,7 @@ private struct WatchTrackActionsView: View {
                                 }.watchCardRow()
                             }
                             if library.folders.count < 2 { Text(L10n.text("请先在音乐库中新建另一个目录。")).font(.caption).foregroundStyle(.secondary).watchCardRow() }
-                        }.watchPage(title: L10n.text("移动到"), action: { moving = false })
+                        }.watchPage(action: { moving = false })
                     }.modifier(WatchOperationErrorAlert()) }
                 }
                 .confirmationDialog(L10n.text("从手表删除歌曲？"), isPresented: $deleting, titleVisibility: .visible) {
@@ -369,9 +343,9 @@ private struct WatchFolderActionsView: View {
                 Text(folderName).font(.headline).watchCardRow()
                 Button(L10n.text("重命名目录")) { renaming = true }.watchCardRow()
                 Button(L10n.text("删除目录"), role: .destructive) { deleting = true }.watchCardRow()
-            }.watchPage(title: L10n.text("管理目录"), compactTitle: L10n.text("目录"), action: { dismiss() })
+            }.watchPage(action: { dismiss() })
                 .sheet(isPresented: $renaming) {
-                    WatchAppSurface { WatchNameEntry(title: L10n.text("重命名目录"), initial: folderName, prompt: L10n.text("目录名称"), compactTitle: L10n.text("重命名")) { value, done in
+                    WatchAppSurface { WatchNameEntry(initial: folderName, prompt: L10n.text("目录名称")) { value, done in
                         let affectedTracks = tracks
                         library.renameFolder(folderName, to: value) { success in
                             done(success)
@@ -395,10 +369,8 @@ private struct WatchFolderActionsView: View {
 private struct WatchNameEntry: View {
     @EnvironmentObject private var library: WatchLibrary
     @Environment(\.dismiss) private var dismiss
-    let title: String
     let initial: String
     let prompt: String
-    var compactTitle: String? = nil
     let save: (String, @escaping (Bool) -> Void) -> Void
     @State private var value = ""
     @State private var saving = false
@@ -410,7 +382,7 @@ private struct WatchNameEntry: View {
                     saving = true
                     save(value) { success in saving = false; if success { dismiss() } }
                 }.disabled(saving || value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).watchCardRow()
-            }.watchPage(title: title, compactTitle: compactTitle, action: { dismiss() })
+            }.watchPage(action: { dismiss() })
                 .onAppear { value = initial }
                 .alert(L10n.text("无法保存"), isPresented: Binding(get: { library.errorMessage != nil }, set: { if !$0 { library.errorMessage = nil } })) {
                     Button(L10n.text("好"), role: .cancel) { library.errorMessage = nil }
@@ -435,11 +407,7 @@ private struct WatchLibraryInfoView: View {
                     Label(L10n.message(library.connectionStatus), systemImage: "iphone.and.arrow.forward").font(.caption).watchCardRow()
                     if let message = library.lastTransferMessage { Text(L10n.message(message)).font(.caption2).foregroundStyle(AppPalette.accent).watchCardRow() }
                 }
-                Section(L10n.text("手机媒体控制")) {
-                    Text(L10n.text("先在 iPhone 开始播放，再从音乐库打开“手机媒体控制”。系统会选择当前或最近的播放来源，也可能显示手表上的媒体。")).font(.caption2).watchCardRow()
-                    Text(L10n.text("互点两下切歌：在手表“设置 → 手势 → 互点两下 → 播放”中选择“跳过”。需要支持该手势的手表，实际操作由系统和媒体来源决定。")).font(.caption2).watchCardRow()
-                }
-            }.watchPage(title: L10n.text("存储与连接"), compactTitle: L10n.text("存储"), action: { dismiss() })
+            }.watchPage(action: { dismiss() })
         }
     }
 

@@ -210,28 +210,31 @@ struct WatchImmersivePlaybackTests {
         let orientations: [WatchTransferOrientation] = [.portrait, .landscapeLeft, .landscapeRight, .upsideDown]
         for physical in sizes {
             for orientation in orientations {
-                let metrics = WatchSurfaceMetrics(physicalSize: physical, orientation: orientation)
-                let insets = metrics.pageInsets(hasAction: true, hasTitle: false)
-                let size = CGSize(width: metrics.logicalSize.width,
-                                  height: metrics.logicalSize.height - insets.headerHeight)
-                for captionHeight: CGFloat in [17, 20, 34, 46] {
-                    let context = "\(Int(physical.width))×\(Int(physical.height)), \(orientation), caption \(captionHeight)"
-                    verifyLayout(WatchImmersiveLayout(size: size, clockFrame: insets.bodyClockFrame,
-                                                     titleHeight: captionHeight, centeredVertically: orientation.isLandscape),
-                                 size: size, clock: insets.bodyClockFrame,
-                                 titleHeight: captionHeight, centeredVertically: orientation.isLandscape, context: context)
-                }
-                if orientation == .portrait {
-                    let legacy = WatchImmersiveLayout(size: size, clockFrame: insets.bodyClockFrame)
-                    let explicit = WatchImmersiveLayout(size: size, clockFrame: insets.bodyClockFrame,
-                                                       titleHeight: 34, centeredVertically: false)
-                    let expectedSide = min(size.width - 24, size.height - 2 - 12 - 34 - 8)
-                    check(legacy.artworkFrame == explicit.artworkFrame && legacy.titleFrame == explicit.titleFrame,
-                          "\(physical): portrait uses the original default layout")
-                    check(close(legacy.artworkFrame.minY, 2), "\(physical): portrait retains its original top position")
-                    check(close(legacy.artworkFrame.width, expectedSide), "\(physical): portrait retains its original cover size")
-                    check(close(legacy.titleFrame.minY, 2 + expectedSide + 8) && close(legacy.titleFrame.height, 34),
-                          "\(physical): portrait retains the original caption position and reserved height")
+                for hidesClock in [false, true] {
+                    let metrics = WatchSurfaceMetrics(physicalSize: physical, orientation: orientation,
+                                                      hidesSystemClock: hidesClock)
+                    let insets = metrics.pageInsets(hasAction: false)
+                    let size = CGSize(width: metrics.logicalSize.width,
+                                      height: metrics.logicalSize.height - insets.contentTop)
+                    for captionHeight: CGFloat in [17, 20, 34, 46] {
+                        let context = "\(Int(physical.width))×\(Int(physical.height)), \(orientation), hides clock \(hidesClock), caption \(captionHeight)"
+                        verifyLayout(WatchImmersiveLayout(size: size, clockFrame: insets.bodyClockFrame,
+                                                         titleHeight: captionHeight, centeredVertically: orientation.isLandscape),
+                                     size: size, clock: insets.bodyClockFrame,
+                                     titleHeight: captionHeight, centeredVertically: orientation.isLandscape, context: context)
+                    }
+                    if orientation == .portrait {
+                        let legacy = WatchImmersiveLayout(size: size, clockFrame: insets.bodyClockFrame)
+                        let explicit = WatchImmersiveLayout(size: size, clockFrame: insets.bodyClockFrame,
+                                                           titleHeight: 34, centeredVertically: false)
+                        let expectedSide = min(size.width - 24, size.height - 2 - 12 - 34 - 8)
+                        check(legacy.artworkFrame == explicit.artworkFrame && legacy.titleFrame == explicit.titleFrame,
+                              "\(physical): portrait uses the default layout")
+                        check(close(legacy.artworkFrame.minY, 2), "\(physical): portrait retains its top position within the body")
+                        check(close(legacy.artworkFrame.width, expectedSide), "\(physical): portrait fills the space reserved for the cover")
+                        check(close(legacy.titleFrame.minY, 2 + expectedSide + 8) && close(legacy.titleFrame.height, 34),
+                              "\(physical): portrait retains the caption spacing and reserved height")
+                    }
                 }
             }
         }

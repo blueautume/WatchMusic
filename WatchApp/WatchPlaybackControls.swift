@@ -1,8 +1,7 @@
 import SwiftUI
 import WatchKit
 
-/// Playback and navigation share the full local canvas; the page header owns
-/// Back and the system-clock clearance without a second native toolbar inset.
+/// The full playback canvas handles swipe-back in both playback modes.
 struct WatchLocalNowPlayingView: View {
     @EnvironmentObject private var player: WatchPlayer
     @Environment(\.scenePhase) private var scenePhase
@@ -56,17 +55,14 @@ struct WatchLocalNowPlayingView: View {
             chooseOutput: { player.requestAudioOutput() }
         )
         .contentShape(Rectangle())
-        // Observe normal playback touches once, below the immersive touch layer.
-        // Back belongs to watchPage and never participates in this recognizer.
+        // Observe normal playback taps below the immersive touch layer.
         .simultaneousGesture(TapGesture().onEnded { registerInteraction() })
-        .watchPage(title: "", action: closePlayback, symbol: "chevron.left", showsHeader: !immersion.isImmersive) {
+        .watchPage {
             WatchPlaybackBackground(data: player.artworkData)
         }
         .overlay {
             if immersion.isImmersive {
-                // Cover the whole page, including the hidden header. This sibling
-                // consumes the first touch without also running the body observer
-                // or changing gesture priority around the navigation button.
+                // Restore controls on tap without activating the controls below.
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture { registerInteraction() }
@@ -76,6 +72,15 @@ struct WatchLocalNowPlayingView: View {
         .overlay {
             WatchVolumeFeedbackOverlay(isActive: acceptsCrownInput)
         }
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 16).onEnded { drag in
+                let translation = drag.translation
+                guard translation.width >= 36, translation.width > abs(translation.height) * 1.4 else { return }
+                dismissFromGesture()
+            }
+        )
+        .accessibilityAction(.escape, dismissFromGesture)
         // The accessory wasn't mounted by this non-scrolling page, so its
         // volume control never existed to request Crown focus.
         // Keep the native control mounted at normal size/opacity behind the
@@ -181,6 +186,11 @@ struct WatchLocalNowPlayingView: View {
         guard !isClosing else { return }
         traceNavigation(immersion.isImmersive ? "restore-controls-requested" : "body-touch")
         withAnimation(immersionAnimation) { immersion.interact(at: WatchImmersivePlayback.now) }
+    }
+
+    private func dismissFromGesture() {
+        guard isOnScreen, isInteractive, activeDialog == nil, !choosingOutput else { return }
+        closePlayback()
     }
 
     private func closePlayback() {

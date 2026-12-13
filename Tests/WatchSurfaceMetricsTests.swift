@@ -14,15 +14,15 @@ struct WatchSurfaceMetricsTests {
         let orientations: [WatchTransferOrientation] = [.portrait, .landscapeLeft, .landscapeRight, .upsideDown]
         for size in sizes {
             for orientation in orientations {
-                let context = "\(Int(size.width))×\(Int(size.height)), \(orientation)"
-                let metrics = WatchSurfaceMetrics(physicalSize: size, orientation: orientation)
-                verifyFullCanvas(metrics, context: context)
-                verifyClockMapping(metrics, context: context)
-                for usage in [(action: false, title: true, name: "root"),
-                              (action: true, title: true, name: "list"),
-                              (action: true, title: false, name: "playback")] {
-                    verifyPageInsets(metrics, hasAction: usage.action, hasTitle: usage.title,
-                                     context: context + ", " + usage.name)
+                for hidesClock in [false, true] {
+                    let context = "\(Int(size.width))×\(Int(size.height)), \(orientation), hides clock \(hidesClock)"
+                    let metrics = WatchSurfaceMetrics(physicalSize: size, orientation: orientation,
+                                                      hidesSystemClock: hidesClock)
+                    verifyFullCanvas(metrics, context: context)
+                    verifyClockMapping(metrics, context: context)
+                    for hasAction in [false, true] {
+                        verifyPageInsets(metrics, hasAction: hasAction, context: context + ", action \(hasAction)")
+                    }
                 }
             }
         }
@@ -64,6 +64,10 @@ struct WatchSurfaceMetricsTests {
     private static func verifyClockMapping(_ metrics: WatchSurfaceMetrics, context: String) {
         let physical = metrics.physicalClockFrame
         let logical = metrics.clockFrame
+        if metrics.hidesSystemClock {
+            check(physical.isNull && logical.isNull, context + ": hiding the clock clears both its frames")
+            return
+        }
         let bounds = CGRect(origin: .zero, size: metrics.logicalSize)
         check(close(physical.maxX, metrics.physicalSize.width) && close(physical.minY, 0),
               context + ": the system clock remains at the physical upper-right corner")
@@ -89,12 +93,11 @@ struct WatchSurfaceMetricsTests {
         }
     }
 
-    private static func verifyPageInsets(_ metrics: WatchSurfaceMetrics, hasAction: Bool, hasTitle: Bool,
-                                         context: String) {
+    private static func verifyPageInsets(_ metrics: WatchSurfaceMetrics, hasAction: Bool, context: String) {
         let size = metrics.logicalSize
-        let insets = metrics.pageInsets(hasAction: hasAction, hasTitle: hasTitle)
-        let bodyHeight = size.height - insets.headerHeight
-        let amounts = [insets.headerHeight, insets.metadataLeading, insets.metadataTrailing,
+        let insets = metrics.pageInsets(hasAction: hasAction)
+        let bodyHeight = size.height - insets.contentTop
+        let amounts = [insets.contentTop, insets.metadataLeading, insets.metadataTrailing,
                        insets.bottomControlLeading, insets.bottomControlTrailing, insets.bottomControlBottom,
                        insets.scrollTop, insets.scrollBottom, insets.rowLeading, insets.rowTrailing]
         check(amounts.allSatisfy { $0.isFinite && $0 >= 0 }, context + ": every content inset is finite and nonnegative")
@@ -107,25 +110,31 @@ struct WatchSurfaceMetricsTests {
               context + ": bottom insets retain at least three standard 44-point control widths")
         check(insets.scrollTop + insets.scrollBottom < bodyHeight / 2,
               context + ": scroll padding does not replace most of the viewport with an empty band")
-        check(close(insets.bodyClockFrame.offsetBy(dx: 0, dy: insets.headerHeight), metrics.clockFrame),
-              context + ": the clock obstacle moves into body-local coordinates without resizing the page")
+        if metrics.hidesSystemClock {
+            check(insets.bodyClockFrame.isNull, context + ": hiding the clock removes the body obstacle")
+            check(insets.rowLeading == 12 && insets.rowTrailing == 12,
+                  context + ": rows keep standard curved-edge padding")
+            if !hasAction {
+                check(insets.contentTop == 16, context + ": buttonless pages use only curved-edge top padding")
+            }
+        } else {
+            check(close(insets.bodyClockFrame.offsetBy(dx: 0, dy: insets.contentTop), metrics.clockFrame),
+                  context + ": the clock obstacle moves into body-local coordinates without resizing the page")
+        }
 
         // Metadata may occupy a 64-point-high first row. Test its allowed region,
         // not one particular artwork/font layout that could hide an overlap.
         let metadata = CGRect(x: insets.metadataLeading, y: 0,
                               width: size.width - insets.metadataLeading - insets.metadataTrailing,
                               height: min(64, bodyHeight))
-        if hasAction && !hasTitle {
-            check(!overlaps(metadata, insets.bodyClockFrame), context + ": playback metadata cannot draw under the clock")
-            let backInBody = insets.backFrame.offsetBy(dx: 0, dy: -insets.headerHeight)
-            check(!overlaps(metadata, backInBody), context + ": playback metadata cannot overlap the Back touch target")
-        }
+        check(!overlaps(metadata, insets.bodyClockFrame), context + ": metadata avoids the clock")
         if hasAction {
             check(CGRect(origin: .zero, size: size).contains(insets.backFrame),
                   context + ": the complete Back target remains on screen")
             check(insets.backFrame.width >= 44 && insets.backFrame.height >= 44,
                   context + ": reclaiming canvas space does not shrink the navigation touch target")
             check(!overlaps(insets.backFrame, metrics.clockFrame), context + ": Back and the physical clock remain separate")
+            check(insets.backFrame.maxY < insets.contentTop, context + ": Back remains above the body touch targets")
         } else {
             check(insets.backFrame.isNull, context + ": a root page does not reserve an invisible Back target")
         }
