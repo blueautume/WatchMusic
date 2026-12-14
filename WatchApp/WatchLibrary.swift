@@ -32,7 +32,7 @@ final class WatchLibrary: NSObject, ObservableObject, WCSessionDelegate {
     @Published private(set) var lastReceivedAt: Date?
     @Published var errorMessage: String?
     var allTracks: [URL] { folders.flatMap(\.tracks) }
-    var trackCount: Int { allTracks.count }
+    var trackCount: Int { folders.reduce(0) { $0 + $1.tracks.count } }
 
     private let fileManager = FileManager.default
     private let ioQueue = DispatchQueue(label: "com.lihao.WatchMusic.watch-library", qos: .utility)

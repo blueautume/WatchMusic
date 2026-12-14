@@ -19,6 +19,7 @@ struct WatchMusicPages: View {
     @Environment(\.resetFocus) private var resetFocus
     @Namespace private var libraryFocus
     @State private var page = 0
+    @State private var playerActive = false
     @State private var path: [WatchLibraryRoute] = []
 
     private var libraryTopInset: CGFloat {
@@ -30,35 +31,27 @@ struct WatchMusicPages: View {
         NavigationStack(path: $path) {
             FolderListView(showPlayer: showPlayer)
                 .watchListPage()
-                .prefersDefaultFocus(!showingPlayer, in: libraryFocus)
+                .prefersDefaultFocus(!playerActive, in: libraryFocus)
                 .safeAreaPadding(.top, libraryTopInset)
                 .ignoresSafeArea(.container, edges: .top)
                 .navigationDestination(for: WatchLibraryRoute.self) { route in
                     destination(route).watchListPage()
-                        .prefersDefaultFocus(!showingPlayer, in: libraryFocus)
+                        .prefersDefaultFocus(!playerActive, in: libraryFocus)
                 }
         }
     }
 
-    private var showingPlayer: Bool { !page.isMultiple(of: 2) }
-
     var body: some View {
-        WatchTouchPager(page: $page, canNavigateBack: !showingPlayer && !path.isEmpty) {
+        WatchTouchPager(page: $page, playerActive: $playerActive, canNavigateBack: !path.isEmpty) {
             libraryPage
                 .focusScope(libraryFocus)
-                .task(id: showingPlayer) {
-                    guard !showingPlayer else { return }
+                .task(id: playerActive) {
+                    guard !playerActive else { return }
                     await Task.yield()
                     if !Task.isCancelled { resetFocus(in: libraryFocus) }
                 }
-                .allowsHitTesting(!showingPlayer)
-                .accessibilityElement(children: showingPlayer ? .ignore : .contain)
-                .accessibilityHidden(showingPlayer)
         } player: {
-            WatchLocalNowPlayingView(isSelected: showingPlayer, returnToLibrary: returnToLibrary)
-                .allowsHitTesting(showingPlayer)
-                .accessibilityElement(children: showingPlayer ? .contain : .ignore)
-                .accessibilityHidden(!showingPlayer)
+            WatchLocalNowPlayingView(isSelected: playerActive, returnToLibrary: returnToLibrary)
         }
         .ignoresSafeArea()
         .alert(L10n.text("音乐提示"), isPresented: Binding(
@@ -73,11 +66,11 @@ struct WatchMusicPages: View {
     }
 
     private func showPlayer() {
-        if !showingPlayer { page += 1 }
+        if page.isMultiple(of: 2) { page += 1 }
     }
 
     private func returnToLibrary() {
-        if showingPlayer { page -= 1 }
+        if !page.isMultiple(of: 2) { page -= 1 }
     }
 
     @ViewBuilder
@@ -175,68 +168,106 @@ struct WatchMusicPages: View {
 /// native List retains its position and the player owns its volume control.
 private struct WatchTouchPager<Library: View, Player: View>: View {
     @Binding var page: Int
+    @Binding var playerActive: Bool
     let canNavigateBack: Bool
     @ViewBuilder let library: Library
     @ViewBuilder let player: Player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var isDragging = false
     @State private var drag = Drag.idle
+    @State private var position: CGFloat = 0
+    @State private var transition = 0
+
+    private var showingPlayer: Bool { !page.isMultiple(of: 2) }
 
     private enum Drag {
-        case idle, ignored, horizontal(CGFloat)
+        case idle, ignored, horizontal
     }
 
     var body: some View {
         GeometryReader { geometry in
             let width = max(1, geometry.size.width)
-            let position = CGFloat(page) - translation / width
             ZStack {
-                library.modifier(LoopingOffset(animatableData: -position))
-                player.modifier(LoopingOffset(animatableData: 1 - position))
+                library
+                    .allowsHitTesting(!showingPlayer)
+                    .accessibilityElement(children: showingPlayer ? .ignore : .contain)
+                    .accessibilityHidden(showingPlayer)
+                    .modifier(LoopingOffset(animatableData: -position))
+                player
+                    .allowsHitTesting(showingPlayer)
+                    .accessibilityElement(children: showingPlayer ? .contain : .ignore)
+                    .accessibilityHidden(!showingPlayer)
+                    .modifier(LoopingOffset(animatableData: 1 - position))
             }
             .frame(width: width, height: geometry.size.height)
             .clipped()
             .contentShape(Rectangle())
-            .animation(reduceMotion || translation != 0 ? nil : .smooth(duration: 0.26), value: position)
             .simultaneousGesture(swipe(width: width))
             .onChange(of: isDragging) { _, active in
-                // Gestures interrupted by notifications or wrist-down do not end normally.
-                if !active { drag = .idle }
+                // Wrist-down and system interruptions can cancel a drag.
+                if !active && drag != .idle {
+                    if drag == .horizontal { settle(at: page) }
+                    drag = .idle
+                }
+            }
+            .onChange(of: page) { _, requested in
+                // Tapping a track or using the accessibility escape action.
+                if CGFloat(requested) != position { settle(at: requested) }
             }
         }
     }
 
-    private var translation: CGFloat {
-        if case .horizontal(let distance) = drag { return distance }
-        return 0
-    }
-
     private func swipe(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 10)
+        DragGesture(minimumDistance: 5)
             .updating($isDragging) { _, active, _ in active = true }
             .onChanged { value in
-                // Lock the initial axis. Let the native list and the navigation
-                // stack handle vertical movement and edge-back gestures.
-                if case .ignored = drag { return }
+                if drag == .ignored { return }
                 let delta = value.translation
-                if case .idle = drag {
-                    let back = canNavigateBack && value.startLocation.x < 18 && delta.width > 0
+                if drag == .idle {
+                    let back = !showingPlayer && canNavigateBack
+                        && value.startLocation.x < 18 && delta.width > 0
                     guard !back && abs(delta.width) > abs(delta.height) else {
                         drag = .ignored
                         return
                     }
+                    transition &+= 1
+                    drag = .horizontal
                 }
-                drag = .horizontal(max(-width, min(width, delta.width)))
+                // Retarget one short spring across touch samples, including a
+                // new swipe that interrupts a previous settling animation.
+                withAnimation(reduceMotion ? nil : .interactiveSpring(duration: 0.085, extraBounce: 0)) {
+                    position = CGFloat(page) - max(-1, min(1, delta.width / width))
+                }
             }
             .onEnded { value in
                 defer { drag = .idle }
-                guard case .horizontal = drag else { return }
+                guard drag == .horizontal else { return }
                 let distance = value.translation.width
                 let projected = value.predictedEndTranslation.width
-                if abs(distance) > width / 2 || (distance * projected > 0 && abs(projected) > width / 2) {
-                    page += distance < 0 ? 1 : -1
-                }
+                let advance = abs(distance) > width / 2 || (distance * projected > 0 && abs(projected) > width / 2)
+                let step = advance ? (distance < 0 ? 1 : -1) : 0
+                settle(at: page + step, velocity: -value.velocity.width / width)
             }
+    }
+
+    private func settle(at destination: Int, velocity: CGFloat = 0) {
+        // The incoming page can accept taps as soon as the finger lifts.
+        page = destination
+        transition &+= 1
+        let request = transition
+        let remaining = CGFloat(destination) - position
+        // Spring velocity is expressed in multiples of the remaining distance.
+        let speed = abs(remaining) > 0.01 ? min(16, max(0, velocity / remaining)) : 0
+        let animation: Animation? = reduceMotion ? nil :
+            .interpolatingSpring(duration: 0.29, bounce: 0, initialVelocity: speed)
+        // Defer Crown focus and playback observers until the slide finishes.
+        // A new gesture invalidates this completion, even if it returns here.
+        withAnimation(animation, completionCriteria: .logicallyComplete) {
+            position = CGFloat(destination)
+        } completion: {
+            guard request == transition, page == destination else { return }
+            playerActive = !destination.isMultiple(of: 2)
+        }
     }
 }
 
@@ -262,8 +293,9 @@ private struct FolderListView: View {
                 if player.currentURL != nil {
                     Button(action: showPlayer) {
                         HStack(spacing: 8) {
-                            MusicArtwork(title: player.title, data: player.artworkData)
+                            WatchPlaybackArtwork(title: player.title, data: player.artworkData)
                                 .frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 8))
+                                .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(player.isPlaying ? L10n.text("正在播放") : L10n.text("继续聆听"))
                                     .font(.caption2).foregroundStyle(.secondary)

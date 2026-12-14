@@ -76,8 +76,7 @@ def main():
             events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
             names = [event["event"] for event in events]
             complete = "page-appeared" in names and "made" in names and "updated" in names
-            # Native tabs can cache the underlying WatchKit object. Focus must
-            # be released after leaving the player even if it stays mounted.
+            # The volume control stays mounted while the library owns the Crown.
             cycle_complete = not arguments.cycle or (
                 "cycle-page-dismiss" in names and "page-disappeared" in names
                 and "focus-resigned" in names[names.index("cycle-page-dismiss") + 1:]
@@ -108,6 +107,8 @@ def main():
         else:
             assert "focus-requested" in names, f"mounted volume control did not request native Crown focus: {names}"
         if arguments.cycle:
+            assert names.count("made") == 1 and "dismantled" not in names, f"volume control was rebuilt: {names}"
+            assert "focus-requested" not in names[:names.index("page-appeared")], f"premature focus: {names}"
             expected = ["made", "page-appeared", "focus-requested", "cycle-dialog-open",
                         "focus-resigned", "cycle-dialog-close", "focus-requested", "cycle-page-dismiss"]
             cursor = 0
