@@ -27,7 +27,7 @@ iPhone 和 Apple Watch 均支持简体中文与英文，跟随各自设备的系
 - Apple Watch scheme：`WatchMusicWatch`
 - iPhone Bundle ID：`com.lihao.WatchMusic`
 - Watch Bundle ID：`com.lihao.WatchMusic.watchkitapp`
-- 桌面名称：`随身音乐`；版本 `1.0.13 (19)`
+- 桌面名称：`随身音乐`；版本 `1.0.14 (20)`
 
 每次修改后打包新构建时，同时递增版本号和构建号，确保 iPhone 与 Watch 的 Debug、Release 配置一致。
 

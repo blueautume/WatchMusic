@@ -98,12 +98,13 @@ struct WatchLocalNowPlayingView: View {
             WatchVolumeFeedbackOverlay(isActive: acceptsInput)
         }
         .accessibilityAction(.escape, returnToLibrary)
-        // Reuse the native control between swipes. Only the selected page
-        // may request Crown focus or observe the system volume.
-        .background(alignment: .trailing) {
+        // Keep the Crown control mounted and centered under the opaque player.
+        // Its native ring can exceed a narrow frame and bleed into the next page.
+        .background {
             if player.currentURL != nil {
                 WatchCrownVolumeControl(coordinator: crown, isFocused: acceptsInput, isPlaying: player.isPlaying)
-                    .frame(width: 28, height: 64)
+                    .frame(width: 64, height: 64)
+                    .clipped()
                     .accessibilityHidden(true)
             }
         }
